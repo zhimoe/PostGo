@@ -114,17 +114,19 @@ func HAR(data []byte) (model.Collection, []string, error) {
 			}
 		}
 		if post := source.PostData; post != nil {
-			if post.MIMEType != "" && len(headers.Values("Content-Type")) == 0 {
-				r.Headers = append(r.Headers, row("Content-Type", post.MIMEType, true))
-			}
 			media, _, _ := mime.ParseMediaType(post.MIMEType)
 			switch {
-			case post.Text != nil && *post.Text != "":
-				r.Body = model.Body{Type: "raw", Lang: language(post.MIMEType), Raw: *post.Text}
-			case media == "application/x-www-form-urlencoded" || media == "multipart/form-data":
+			case (media == "application/x-www-form-urlencoded" || media == "multipart/form-data") && len(post.Params) > 0:
 				r.Body.Type = "urlencoded"
 				if media == "multipart/form-data" {
 					r.Body.Type = "formdata"
+					for i := range r.Headers {
+						if strings.EqualFold(r.Headers[i].Key, "Content-Type") {
+							r.Headers[i].Enabled = false
+						}
+					}
+				} else if post.MIMEType != "" && len(headers.Values("Content-Type")) == 0 {
+					r.Headers = append(r.Headers, row("Content-Type", post.MIMEType, true))
 				}
 				for _, field := range post.Params {
 					if field.FileName != "" {
@@ -135,6 +137,25 @@ func HAR(data []byte) (model.Collection, []string, error) {
 						r.Body.URLEncoded = append(r.Body.URLEncoded, row(field.Name, field.Value, true))
 					} else {
 						r.Body.FormData = append(r.Body.FormData, row(field.Name, field.Value, true))
+					}
+				}
+			case post.Text != nil && *post.Text != "":
+				if post.MIMEType != "" && len(headers.Values("Content-Type")) == 0 {
+					r.Headers = append(r.Headers, row("Content-Type", post.MIMEType, true))
+				}
+				r.Body = model.Body{Type: "raw", Lang: language(post.MIMEType), Raw: *post.Text}
+			case media == "application/x-www-form-urlencoded" || media == "multipart/form-data":
+				if media == "multipart/form-data" {
+					r.Body.Type = "formdata"
+					for i := range r.Headers {
+						if strings.EqualFold(r.Headers[i].Key, "Content-Type") {
+							r.Headers[i].Enabled = false
+						}
+					}
+				} else {
+					r.Body.Type = "urlencoded"
+					if post.MIMEType != "" && len(headers.Values("Content-Type")) == 0 {
+						r.Headers = append(r.Headers, row("Content-Type", post.MIMEType, true))
 					}
 				}
 			}

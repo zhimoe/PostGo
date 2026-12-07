@@ -1,4 +1,4 @@
-import { state, findCollection, tabForItem } from "./state.js";
+import { state } from "./state.js";
 import {
   el, clear, icon, iconButton, button, openMenu, relativeTime, dateGroup, statusClass,
   methodClass, fileBaseName,
@@ -610,7 +610,6 @@ function handleItemDrop(event, collectionID, parentID, index, actions) {
   event.stopPropagation();
   const row = event.currentTarget;
   const before = row.classList.contains("drop-before");
-  const after = row.classList.contains("drop-after");
   row.classList.remove("drop-into", "drop-before", "drop-after");
   const data = readDrag(event);
   if (!data) return;

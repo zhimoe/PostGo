@@ -11,11 +11,3 @@ export function applyTheme(theme) {
 media?.addEventListener?.("change", () => {
   if (current === "system") applyTheme("system");
 });
-
-export function themeLabel(theme) {
-  return theme === "light" ? "浅色" : theme === "dark" ? "深色" : "跟随系统";
-}
-
-export function resolvedDark() {
-  return document.documentElement.dataset.theme === "dark";
-}

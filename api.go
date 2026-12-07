@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -38,9 +39,11 @@ type API struct {
 	filesMu       sync.Mutex
 	pending       []string
 
-	workspaceMu sync.RWMutex
-	jar         *engine.CookieJar
-	runs        sync.Map
+	workspaceMu  sync.RWMutex
+	workspaceGen atomic.Uint64
+	jar          *engine.CookieJar
+	runsMu       sync.Mutex
+	runs         map[string]runEntry
 }
 
 func newAPI(st *store.Store, version string, jar *engine.CookieJar) *API {
@@ -69,7 +72,11 @@ func (a *API) Bootstrap() (model.Bootstrap, error) {
 }
 
 // UpdateSession commits the layout and modified tabs in one transaction.
-func (a *API) UpdateSession(delta store.SessionDelta) error { return a.store.UpdateSession(delta) }
+func (a *API) UpdateSession(delta store.SessionDelta) error {
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
+	return a.store.UpdateSession(delta)
+}
 
 // LoadSession returns the saved page state.
 func (a *API) LoadSession() (string, error) {
@@ -89,10 +96,7 @@ func (a *API) HistoryEntry(id string) (model.HistoryEntry, error) {
 	if err != nil {
 		return entry, err
 	}
-	ws := a.store.Configuration()
-	_, item := store.FindRequest(&ws, entry.CollectionID, entry.ItemID)
-	if item != nil && item.Request != nil {
-		current := item.Request
+	if current, ok := a.store.SavedRequest(entry.CollectionID, entry.ItemID); ok {
 		if entry.Request.Auth.Type == current.Auth.Type {
 			entry.Request.Auth = current.Auth
 		}
@@ -111,10 +115,18 @@ func (a *API) HistoryEntry(id string) (model.HistoryEntry, error) {
 }
 
 // DeleteHistory removes one history entry.
-func (a *API) DeleteHistory(id string) error { return a.store.DeleteHistory(id) }
+func (a *API) DeleteHistory(id string) error {
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
+	return a.store.DeleteHistory(id)
+}
 
 // ClearHistory removes every history entry.
-func (a *API) ClearHistory() error { return a.store.ClearHistory() }
+func (a *API) ClearHistory() error {
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
+	return a.store.ClearHistory()
+}
 
 // SaveSettings changes global settings and applies the theme.
 func (a *API) SaveSettings(settings model.Settings) error {
@@ -135,12 +147,23 @@ func (a *API) SaveSettings(settings model.Settings) error {
 	default:
 		settings.Theme = "system"
 	}
-	if strings.TrimSpace(settings.ProxyURL) != "" {
-		if _, err := url.Parse(settings.ProxyURL); err != nil {
+	if rawProxy := strings.TrimSpace(settings.ProxyURL); rawProxy != "" {
+		u, err := url.Parse(rawProxy)
+		if err != nil {
 			return fmt.Errorf("代理地址无效：%w", err)
 		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return errors.New("代理地址无效：仅支持 http、https 或 socks5 协议")
+		}
+		if u.Host == "" {
+			return errors.New("代理地址无效：缺少主机名")
+		}
 	}
-	err := a.store.Update(func(w *model.Workspace) error {
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
+	err := a.store.UpdateMeta(func(w *model.Workspace) error {
 		settings.TLSProfiles = w.Settings.TLSProfiles
 		w.Settings = settings
 		return nil
@@ -157,7 +180,9 @@ func (a *API) SaveTLSProfiles(profiles []model.TLSProfile) error {
 	if err := engine.ValidateTLSProfiles(profiles); err != nil {
 		return err
 	}
-	return a.store.Update(func(w *model.Workspace) error {
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
+	return a.store.UpdateMeta(func(w *model.Workspace) error {
 		w.Settings.TLSProfiles = slices.Clone(profiles)
 		return nil
 	})
@@ -170,17 +195,20 @@ func (a *API) Send(ctx context.Context, request model.Request, options model.Sen
 
 func (a *API) send(ctx context.Context, request model.Request, options model.SendOptions, saveResponse func(io.Reader) (int64, error)) (model.Response, error) {
 	a.workspaceMu.RLock()
-	defer a.workspaceMu.RUnlock()
+	gen := a.workspaceGen.Load()
 	workspace.NormalizeRequest(&request)
 	scope, err := a.resolveRun(options)
 	if err != nil {
+		a.workspaceMu.RUnlock()
 		return model.Response{}, err
 	}
 	prepared, paths, err := resolveAttachments(request, options.FilePath, scope)
 	if err != nil {
+		a.workspaceMu.RUnlock()
 		return model.Response{}, err
 	}
 	if len(paths) != 0 && !slices.Equal(paths, options.ApprovedFiles) {
+		a.workspaceMu.RUnlock()
 		return model.Response{}, errors.New("发送前需要确认请求引用的本地文件")
 	}
 	if frozen, exists := scope.itemAuth[options.ItemID]; exists && prepared.Auth.Type == "inherit" {
@@ -188,6 +216,8 @@ func (a *API) send(ctx context.Context, request model.Request, options model.Sen
 	} else {
 		prepared = a.resolveRequestAuth(prepared, scope.collectionID, options.ItemID)
 	}
+	a.workspaceMu.RUnlock()
+
 	source := options.Source
 	if source == "" {
 		source = "request"
@@ -214,22 +244,30 @@ func (a *API) send(ctx context.Context, request model.Request, options model.Sen
 	}
 	if err != nil {
 		if ctx.Err() == nil && !request.Settings.NoLog {
-			entry.Error = historyError(err)
-			log.Printf("请求 %s 失败 (%s)", entry.ID, diagnosticKind(err))
-			if logErr := a.store.AddHistory(entry); logErr != nil {
-				log.Printf("history: %v", logErr)
+			a.workspaceMu.RLock()
+			if a.workspaceGen.Load() == gen {
+				entry.Error = historyError(err)
+				log.Printf("请求 %s 失败 (%s)", entry.ID, diagnosticKind(err))
+				if logErr := a.store.AddHistory(entry); logErr != nil {
+					log.Printf("history: %v", logErr)
+				}
 			}
+			a.workspaceMu.RUnlock()
 		}
 		return model.Response{}, err
 	}
 	if !request.Settings.NoLog {
-		entry.Response = historyResponse(resp)
-		if request.Auth.Type == "inherit" && prepared.Auth.Type == "apikey" {
-			model.RedactHistoryAuth(&entry, prepared.Auth)
+		a.workspaceMu.RLock()
+		if a.workspaceGen.Load() == gen {
+			entry.Response = historyResponse(resp)
+			if request.Auth.Type == "inherit" && prepared.Auth.Type == "apikey" {
+				model.RedactHistoryAuth(&entry, prepared.Auth)
+			}
+			if logErr := a.store.AddHistory(entry); logErr != nil {
+				log.Printf("history: %v", logErr)
+			}
 		}
-		if logErr := a.store.AddHistory(entry); logErr != nil {
-			log.Printf("history: %v", logErr)
-		}
+		a.workspaceMu.RUnlock()
 	}
 	return resp, nil
 }
@@ -348,13 +386,21 @@ func (a *API) openPath(path string) {
 		return
 	}
 	a.mu.Lock()
-	if !slices.Contains(a.pending, path) {
-		a.pending = append(a.pending, path)
-	}
 	win := a.win
+	if win == nil {
+		if !slices.Contains(a.pending, path) {
+			a.pending = append(a.pending, path)
+		}
+		a.mu.Unlock()
+		return
+	}
 	a.mu.Unlock()
-	if win != nil {
-		_ = openHTTPFileEvent.Emit(win, path)
+	if openHTTPFileEvent.Emit(win, path) != nil {
+		a.mu.Lock()
+		if !slices.Contains(a.pending, path) {
+			a.pending = append(a.pending, path)
+		}
+		a.mu.Unlock()
 	}
 }
 

@@ -40,19 +40,6 @@ export function findItem(items, id) {
   return null;
 }
 
-export function findRequest(collectionID, itemID) {
-  const collection = findCollection(collectionID);
-  if (!collection) return null;
-  return findItem(collection.items, itemID);
-}
-
-export function findCollectionOfItem(itemID) {
-  for (const collection of state.collections) {
-    if (findItem(collection.items, itemID)) return collection;
-  }
-  return null;
-}
-
 export function parentOf(itemID) {
   function walk(items, parentID) {
     for (const item of items || []) {
@@ -63,25 +50,6 @@ export function parentOf(itemID) {
     return null;
   }
   return walk(state.collections, null);
-}
-
-export function flattenRequests(collection) {
-  const out = [];
-  function walk(items, path) {
-    for (const item of items || []) {
-      if (item.kind === "request" && item.request) {
-        out.push({ item, request: item.request, path });
-      } else if (item.kind === "folder") {
-        walk(item.items, [...path, item.name]);
-      }
-    }
-  }
-  walk(collection.items, [collection.name]);
-  return out;
-}
-
-export function allRequests() {
-  return state.collections.flatMap((collection) => flattenRequests(collection));
 }
 
 export function newRow(overrides = {}) {

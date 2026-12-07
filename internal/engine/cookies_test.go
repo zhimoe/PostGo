@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"postgo/internal/model"
@@ -107,5 +109,68 @@ func TestRedirectLimitPreservesResponse(t *testing.T) {
 			!slices.Contains(resp.Warnings, "已达重定向上限，显示最后一跳响应") {
 			t.Fatalf("redirect limit: response=%+v error=%v", resp, err)
 		}
+	}
+}
+
+func FuzzOriginAndCookieRedirectPolicy(f *testing.F) {
+	f.Add("http", "example.com", "80", "https", "example.com", "443")
+	f.Add("https", "example.com", "443", "http", "example.com", "80")
+	f.Add("http", "example.com", "8080", "https", "example.com", "8443")
+	f.Add("https", "a.example.com", "", "https", "b.example.com", "")
+	f.Fuzz(func(t *testing.T, s1, h1, p1, s2, h2, p2 string) {
+		if h1 == "" || h2 == "" || strings.ContainsAny(h1+h2+p1+p2, "/?#@ ") {
+			return
+		}
+		u1, err1 := url.Parse(s1 + "://" + h1 + func() string { if p1 != "" { return ":" + p1 }; return "" }())
+		u2, err2 := url.Parse(s2 + "://" + h2 + func() string { if p2 != "" { return ":" + p2 }; return "" }())
+		if err1 != nil || err2 != nil {
+			return
+		}
+		same := sameOrigin(u1, u2)
+		cookieOK := cookieRedirectAllowed(u1, u2)
+		if same && !cookieOK {
+			t.Fatalf("sameOrigin(%v, %v) was true but cookieRedirectAllowed was false", u1, u2)
+		}
+		if strings.EqualFold(u1.Scheme, "https") && strings.EqualFold(u2.Scheme, "http") && cookieOK {
+			t.Fatalf("cookieRedirectAllowed permitted HTTPS->HTTP downgrade: %v -> %v", u1, u2)
+		}
+	})
+}
+
+func TestCookieJarEditCaseInsensitiveAndSaveRollback(t *testing.T) {
+	saves := 0
+	failSave := false
+	jar := NewPersistentJar(nil, func(records []model.StoredCookie) error {
+		saves++
+		if failSave {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	u, _ := url.Parse("https://Example.COM/app")
+	// Deleting a non-existent cookie should not trigger save.
+	jar.SetCookies(u, []*http.Cookie{{Name: "ghost", Value: "x", MaxAge: -1}})
+	if saves != 0 {
+		t.Fatalf("deleting absent cookie triggered %d saves", saves)
+	}
+	// Normal set persists.
+	jar.SetCookies(u, []*http.Cookie{{Name: "sid", Value: "1"}})
+	if saves != 1 || len(jar.Entries()) != 1 {
+		t.Fatalf("set cookie saves=%d entries=%d", saves, len(jar.Entries()))
+	}
+	// Failed save keeps memory intact.
+	failSave = true
+	jar.SetCookies(u, []*http.Cookie{{Name: "sid", Value: "2"}})
+	if got := jar.Entries(); len(got) != 1 || got[0].Value != "1" {
+		t.Fatalf("failed save mutated in-memory cookie: %+v", got)
+	}
+	// Case-insensitive Edit succeeds.
+	failSave = false
+	v := "updated"
+	if err := jar.Edit("EXAMPLE.COM", "/", "sid", &v); err != nil {
+		t.Fatalf("case-insensitive Edit failed: %v", err)
+	}
+	if got := jar.Entries(); len(got) != 1 || got[0].Value != "updated" {
+		t.Fatalf("updated cookie = %+v", got)
 	}
 }

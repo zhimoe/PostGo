@@ -470,15 +470,20 @@ function renderBody(tab, actions, rerender) {
       icon("file", 20),
       pathInput,
       button("选择文件", async () => {
-        const path = await call("PickFile", "选择二进制请求体文件");
-        if (path) {
-          body.file = path;
-          body.fileMode = "";
-          pathInput.value = path;
-          change();
+        try {
+          const path = await call("PickFile", "选择二进制请求体文件");
+          if (path) {
+            body.file = path;
+            body.fileMode = "";
+            pathInput.value = path;
+            change();
+            rerender();
+          }
+        } catch (err) {
+          toast(err.message || "无法选择文件", "error");
         }
       }, { variant: "ghost" }),
-      body.file ? iconButton("close", "清除文件", () => { body.file = ""; pathInput.value = ""; change(); }) : null,
+      body.file ? iconButton("close", "清除文件", () => { body.file = ""; pathInput.value = ""; change(); rerender(); }) : null,
     ));
     return wrap;
   }
@@ -668,6 +673,8 @@ function kvTable(rows, opts = {}) {
       tr.classList.remove("disabled");
       const check = tr.querySelector("input[type=checkbox]");
       if (check) check.checked = true;
+      const remove = tr.querySelector(".kv-remove");
+      if (remove) remove.style.visibility = "";
       opts.onCountChange?.();
       opts.onChange?.({ url: true });
       addBlank();
@@ -740,11 +747,15 @@ function formDataTable(rows, actions, rerender, onChange) {
     if (!isBlank && (row?.kind === "file" || row?.kind === "file-text")) {
       const pathInput = el("input", { class: "kv-input mono", value: row.value || "", readonly: "readonly", placeholder: "未选择文件" });
       const choose = iconButton("folder", "选择文件", async () => {
-        const path = await call("PickFile", "选择 form-data 文件");
-        if (path) {
-          row.value = path;
-          pathInput.value = path;
-          onChange();
+        try {
+          const path = await call("PickFile", "选择 form-data 文件");
+          if (path) {
+            row.value = path;
+            pathInput.value = path;
+            onChange();
+          }
+        } catch (err) {
+          toast(err.message || "无法选择文件", "error");
         }
       });
       value = el("div", { class: "file-field" }, pathInput, choose);
@@ -788,6 +799,8 @@ function formDataTable(rows, actions, rerender, onChange) {
       tr.classList.remove("blank");
       const check = tr.querySelector("input[type=checkbox]");
       if (check) check.checked = true;
+      const remove = tr.querySelector(".kv-remove");
+      if (remove) remove.style.visibility = "";
       addBlank();
       onChange();
     }

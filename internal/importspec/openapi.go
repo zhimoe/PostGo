@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"mime"
 	"net/url"
 	"slices"
 	"strings"
@@ -33,7 +34,7 @@ func OpenAPI(data []byte) (model.Collection, []string, error) {
 	var readErr error
 	if jsontext.Value(data).IsValid() {
 		var value any
-		value, readErr = readExactJSON(jsontext.NewDecoder(bytes.NewReader(data)))
+		value, readErr = readExactJSON(jsontext.NewDecoder(bytes.NewReader(data)), 0)
 		root = asObject(value)
 	} else {
 		readErr = yaml.Unmarshal(data, &root)
@@ -67,8 +68,13 @@ func OpenAPI(data []byte) (model.Collection, []string, error) {
 	return s.collection, s.warnings, nil
 }
 
+const maxExactJSONDepth = 256
+
 // readExactJSON keeps numeric examples as tokens so they are not narrowed to float64.
-func readExactJSON(dec *jsontext.Decoder) (any, error) {
+func readExactJSON(dec *jsontext.Decoder, depth int) (any, error) {
+	if depth > maxExactJSONDepth {
+		return nil, errors.New("JSON 嵌套过深")
+	}
 	kind := dec.PeekKind()
 	if kind == '0' {
 		raw, err := dec.ReadValue()
@@ -87,7 +93,7 @@ func readExactJSON(dec *jsontext.Decoder) (any, error) {
 				return nil, err
 			}
 			name := key.String()
-			value, err := readExactJSON(dec)
+			value, err := readExactJSON(dec, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -98,7 +104,7 @@ func readExactJSON(dec *jsontext.Decoder) (any, error) {
 	case '[':
 		out := []any{}
 		for dec.PeekKind() != ']' {
-			value, err := readExactJSON(dec)
+			value, err := readExactJSON(dec, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -232,8 +238,12 @@ func (s *specification) importOperation(path, method string, entry, operation ob
 			r.URL = strings.ReplaceAll(r.URL, "{"+paramName+"}", s.variable("path_"+paramName, value, true))
 		case "query", "header":
 			values := array(example)
-			if values == nil {
-				values = []any{example}
+			if len(values) == 0 {
+				if values != nil {
+					values = []any{""}
+				} else {
+					values = []any{example}
+				}
 			}
 			for _, value := range values {
 				kv := row(paramName, parameterValue(value), required || example != nil)
@@ -245,10 +255,31 @@ func (s *specification) importOperation(path, method string, entry, operation ob
 				}
 			}
 		case "body":
-			s.body(&r, "application/json", example)
+			media := "application/json"
+			if consumes := array(cmp.Or(operation["consumes"], s.root["consumes"])); len(consumes) > 0 && str(consumes[0]) != "" {
+				media = str(consumes[0])
+			}
+			s.body(&r, media, example)
 		case "formData":
-			r.Body.Type = "formdata"
-			r.Body.FormData = append(r.Body.FormData, row(paramName, parameterValue(example), required || example != nil))
+			formType := "formdata"
+			if consumes := array(cmp.Or(operation["consumes"], s.root["consumes"])); len(consumes) > 0 {
+				if m, _, _ := mime.ParseMediaType(str(consumes[0])); m == "application/x-www-form-urlencoded" && str(p["type"]) != "file" {
+					formType = "urlencoded"
+				}
+			}
+			if r.Body.Type == "none" || formType == "formdata" {
+				r.Body.Type = formType
+			}
+			field := row(paramName, parameterValue(example), required || example != nil)
+			if str(p["type"]) == "file" {
+				field.Kind = "file"
+				field.Value = ""
+			}
+			if r.Body.Type == "urlencoded" {
+				r.Body.URLEncoded = append(r.Body.URLEncoded, field)
+			} else {
+				r.Body.FormData = append(r.Body.FormData, field)
+			}
 		}
 	}
 	if raw := operation["requestBody"]; raw != nil {
@@ -309,10 +340,14 @@ func parameterValue(value any) string {
 }
 
 func (s *specification) body(r *model.Request, media string, example any) {
-	switch media {
+	parsedMedia, _, _ := mime.ParseMediaType(media)
+	if parsedMedia == "" {
+		parsedMedia = strings.TrimSpace(media)
+	}
+	switch parsedMedia {
 	case "application/x-www-form-urlencoded", "multipart/form-data":
 		r.Body.Type = "urlencoded"
-		if media == "multipart/form-data" {
+		if parsedMedia == "multipart/form-data" {
 			r.Body.Type = "formdata"
 		}
 		fields := asObject(example)
@@ -350,6 +385,9 @@ func (s *specification) importAuth(r *model.Request, op object, v2 bool) {
 		definitions = asObject(s.root["securityDefinitions"])
 	}
 	first := asObject(alternatives[0])
+	if len(first) == 0 {
+		return
+	}
 	if len(first) != 1 {
 		s.warnings = append(s.warnings, r.Name+" 的组合鉴权需要手动配置")
 		return
@@ -359,16 +397,16 @@ func (s *specification) importAuth(r *model.Request, op object, v2 bool) {
 		switch {
 		case str(auth["type"]) == "apiKey" && slices.Contains([]string{"header", "query"}, str(auth["in"])):
 			r.Auth = model.Auth{Type: "apikey", In: str(auth["in"]), Key: str(auth["name"]), Value: s.variable(key, "", false)}
-		case str(auth["type"]) == "basic" || str(auth["scheme"]) == "basic":
+		case strings.EqualFold(str(auth["type"]), "basic") || strings.EqualFold(str(auth["scheme"]), "basic"):
 			r.Auth = model.Auth{Type: "basic", Username: s.variable(key+"_username", "", false), Password: s.variable(key+"_password", "", false)}
-		case str(auth["scheme"]) == "digest":
+		case strings.EqualFold(str(auth["scheme"]), "digest"):
 			r.Auth = model.Auth{Type: "digest", Username: s.variable(key+"_username", "", false), Password: s.variable(key+"_password", "", false)}
 		case strings.EqualFold(str(auth["scheme"]), "ntlm"):
 			r.Auth = model.Auth{Type: "ntlm", Username: s.variable(key+"_username", "", false), Password: s.variable(key+"_password", "", false)}
 		case strings.EqualFold(str(auth["scheme"]), "AWS4-HMAC-SHA256"):
 			r.Auth = model.Auth{Type: "awsv4", Username: s.variable(key+"_accessKey", "", false),
 				Password: s.variable(key+"_secretKey", "", false), Region: str(auth["x-postgo-region"]), Service: str(auth["x-postgo-service"])}
-		case str(auth["scheme"]) == "bearer":
+		case strings.EqualFold(str(auth["scheme"]), "bearer"):
 			r.Auth = model.Auth{Type: "bearer", Token: s.variable(key, "", false)}
 		default:
 			s.warnings = append(s.warnings, r.Name+" 的鉴权类型需要手动配置")

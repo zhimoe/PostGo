@@ -73,7 +73,7 @@ func Send(ctx context.Context, req model.Request, opts Options) (model.Response,
 	resolve := func(value string) string {
 		resolved, missing := vars.Resolve(value, scope)
 		for _, name := range missing {
-			addWarning("变量 {{%s}} 未解析", name)
+			addWarning("变量 {{%s}} 未定义", name)
 		}
 		return resolved
 	}
@@ -122,13 +122,13 @@ func Send(ctx context.Context, req model.Request, opts Options) (model.Response,
 
 	// Auth that travels in the query string.
 	auth := req.Auth
-	auth.Username, _ = vars.Resolve(auth.Username, scope)
-	auth.Password, _ = vars.Resolve(auth.Password, scope)
-	auth.Token, _ = vars.Resolve(auth.Token, scope)
-	auth.Key, _ = vars.Resolve(auth.Key, scope)
-	auth.Value, _ = vars.Resolve(auth.Value, scope)
-	auth.Region, _ = vars.Resolve(auth.Region, scope)
-	auth.Service, _ = vars.Resolve(auth.Service, scope)
+	auth.Username = resolve(auth.Username)
+	auth.Password = resolve(auth.Password)
+	auth.Token = resolve(auth.Token)
+	auth.Key = resolve(auth.Key)
+	auth.Value = resolve(auth.Value)
+	auth.Region = resolve(auth.Region)
+	auth.Service = resolve(auth.Service)
 	if auth.Type == "apikey" && auth.In == "query" && auth.Key != "" {
 		rawURL = query.Set(rawURL, auth.Key, auth.Value, false)
 	}
@@ -164,11 +164,8 @@ func Send(ctx context.Context, req model.Request, opts Options) (model.Response,
 		if !h.Enabled || strings.TrimSpace(h.Key) == "" {
 			continue
 		}
-		name, _ := vars.Resolve(h.Key, scope)
-		value, missing := vars.Resolve(h.Value, scope)
-		for _, n := range missing {
-			addWarning("变量 {{%s}} 未定义", n)
-		}
+		name := resolve(h.Key)
+		value := resolve(h.Value)
 		switch strings.ToLower(name) {
 		case "host":
 			host = value
@@ -299,6 +296,7 @@ func Send(ctx context.Context, req model.Request, opts Options) (model.Response,
 		Warnings:    warnings,
 	}
 	if opts.SaveResponse != nil {
+		timer.Stop()
 		size, err := opts.SaveResponse(resp.Body)
 		if err != nil {
 			return model.Response{}, networkError(err, verify)
@@ -312,14 +310,15 @@ func Send(ctx context.Context, req model.Request, opts Options) (model.Response,
 	if opts.EventStream != nil && responseType == "text/event-stream" {
 		timer.Stop()
 		result.ReceivedAt = time.Now()
-		if err := opts.EventStream(model.StreamUpdate{Response: &result}); err != nil {
+		if err := opts.EventStream(model.StreamUpdate{Response: model.CloneResponse(&result)}); err != nil {
 			return result, err
 		}
-		result.Body, result.Size, err = readEventStream(resp.Body, func(chunk string) error {
+		var truncated bool
+		result.Body, result.Size, truncated, err = readEventStream(resp.Body, func(chunk string) error {
 			return opts.EventStream(model.StreamUpdate{Chunk: chunk})
 		})
 		result.DurationMs = time.Since(started).Milliseconds()
-		result.Truncated = result.Size > len(result.Body)
+		result.Truncated = truncated
 		if result.Truncated {
 			addWarning("事件流预览最多保留 256 KiB")
 			result.Warnings = warnings

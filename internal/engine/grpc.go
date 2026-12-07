@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,7 +62,11 @@ func InvokeGRPC(ctx context.Context, input GRPCOptions, settings model.Settings,
 	if len(input.JSON) > maxGRPCMessage {
 		return GRPCResult{}, errors.New("gRPC 请求正文超过 4 MiB")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(max(1, settings.TimeoutSec))*time.Second)
+	timeoutSec := settings.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 30
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 	ctx, err := grpcContext(ctx, input.Metadata)
 	if err != nil {
@@ -133,13 +136,24 @@ func InvokeGRPC(ctx context.Context, input GRPCOptions, settings model.Settings,
 	start := time.Now()
 	route := "/" + service + "/" + method
 	response := dynamicpb.NewMessage(methodDesc.Output())
+	var receiveErr error
+	guardedOutput := func(msg proto.Message) error {
+		if err := output(msg); err != nil {
+			receiveErr = err
+			return err
+		}
+		return nil
+	}
 	if methodDesc.IsStreamingServer() {
-		err = receiveGRPCStream(ctx, conn, route, request, response, output)
+		err = receiveGRPCStream(ctx, conn, route, request, response, guardedOutput)
 	} else {
 		err = conn.Invoke(ctx, route, request, response)
 		if err == nil {
-			err = output(response)
+			err = guardedOutput(response)
 		}
+	}
+	if receiveErr != nil {
+		return GRPCResult{}, receiveErr
 	}
 	result := GRPCResult{Code: "OK", DurationMs: time.Since(start).Milliseconds()}
 	if err != nil {
@@ -170,7 +184,7 @@ func grpcAddress(raw string, settings model.Settings) (string, credentials.Trans
 		for _, profile := range settings.TLSProfiles {
 			origin, err := profileOrigin(profile)
 			if err != nil {
-				return "", nil, err
+				continue
 			}
 			if sameOrigin(u, origin) {
 				config, err = profileTLS(profile, config)
@@ -209,46 +223,86 @@ func grpcContext(ctx context.Context, headers [][2]string) (context.Context, err
 }
 
 func grpcReflection(ctx context.Context, conn *grpc.ClientConn, service string) (*protoregistry.Files, error) {
-	encoded, err := reflectedFiles(ctx, conn, reflection.ServerReflection_ServerReflectionInfo_FullMethodName, service)
+	set, err := reflectedFiles(ctx, conn, reflection.ServerReflection_ServerReflectionInfo_FullMethodName, service)
 	if status.Code(err) == codes.Unimplemented {
-		encoded, err = reflectedFiles(ctx, conn, "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo", service)
+		set, err = reflectedFiles(ctx, conn, "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo", service)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("服务反射失败，请选择描述符文件：%w", err)
 	}
-	set := &descriptorpb.FileDescriptorSet{}
-	for _, raw := range encoded {
-		file := new(descriptorpb.FileDescriptorProto)
-		if err := proto.Unmarshal(raw, file); err != nil {
-			return nil, err
-		}
-		if !slices.ContainsFunc(set.File, func(prior *descriptorpb.FileDescriptorProto) bool { return prior.GetName() == file.GetName() }) {
-			set.File = append(set.File, file)
-		}
-	}
 	return protodesc.NewFiles(set)
 }
 
-func reflectedFiles(ctx context.Context, conn *grpc.ClientConn, reflectionMethod, service string) ([][]byte, error) {
+func reflectedFiles(ctx context.Context, conn *grpc.ClientConn, reflectionMethod, service string) (*descriptorpb.FileDescriptorSet, error) {
 	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, reflectionMethod)
 	if err != nil {
 		return nil, err
 	}
 	defer stream.CloseSend()
+	fetch := func(req *reflection.ServerReflectionRequest) ([][]byte, error) {
+		if err := stream.SendMsg(req); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		var reply reflection.ServerReflectionResponse
+		if err := stream.RecvMsg(&reply); err != nil {
+			return nil, err
+		}
+		if response := reply.GetFileDescriptorResponse(); response != nil {
+			return response.FileDescriptorProto, nil
+		}
+		if errResp := reply.GetErrorResponse(); errResp != nil && errResp.GetErrorMessage() != "" {
+			return nil, errors.New(errResp.GetErrorMessage())
+		}
+		return nil, errors.New("服务反射找不到方法，请检查服务名")
+	}
 	// The two reflection versions use the same field numbers for file queries.
-	if err := stream.SendMsg(&reflection.ServerReflectionRequest{
+	encoded, err := fetch(&reflection.ServerReflectionRequest{
 		MessageRequest: &reflection.ServerReflectionRequest_FileContainingSymbol{FileContainingSymbol: service},
-	}); err != nil && !errors.Is(err, io.EOF) {
+	})
+	if err != nil {
 		return nil, err
 	}
-	var reply reflection.ServerReflectionResponse
-	if err := stream.RecvMsg(&reply); err != nil {
+	set := &descriptorpb.FileDescriptorSet{}
+	seen := make(map[string]bool)
+	var pending []string
+	addRaw := func(rawFiles [][]byte) error {
+		for _, raw := range rawFiles {
+			file := new(descriptorpb.FileDescriptorProto)
+			if err := proto.Unmarshal(raw, file); err != nil {
+				return err
+			}
+			if !seen[file.GetName()] {
+				seen[file.GetName()] = true
+				set.File = append(set.File, file)
+				for _, dep := range file.GetDependency() {
+					if !seen[dep] {
+						pending = append(pending, dep)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := addRaw(encoded); err != nil {
 		return nil, err
 	}
-	if response := reply.GetFileDescriptorResponse(); response != nil {
-		return response.FileDescriptorProto, nil
+	for len(pending) > 0 {
+		dep := pending[0]
+		pending = pending[1:]
+		if seen[dep] {
+			continue
+		}
+		depRaw, err := fetch(&reflection.ServerReflectionRequest{
+			MessageRequest: &reflection.ServerReflectionRequest_FileByFilename{FileByFilename: dep},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := addRaw(depRaw); err != nil {
+			return nil, err
+		}
 	}
-	return nil, errors.New("服务反射找不到方法，请检查服务名")
+	return set, nil
 }
 func receiveGRPCStream(ctx context.Context, conn *grpc.ClientConn, route string, request, response proto.Message, emit func(proto.Message) error) error {
 	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, route)

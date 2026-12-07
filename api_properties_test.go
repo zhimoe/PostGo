@@ -106,3 +106,19 @@ func TestJSONPointerPreservesNumberAndUpdatesOnlySelectedVariable(t *testing.T) 
 		t.Fatal("invalid pointer changed variables")
 	}
 }
+
+func FuzzJSONPointerExtraction(f *testing.F) {
+	f.Add("a/b", "val~1")
+	f.Add("~key", "9007199254740993")
+	f.Fuzz(func(t *testing.T, key, value string) {
+		if key == "" || strings.ContainsAny(key+value, "\"\\\x00\r\n") {
+			return
+		}
+		escaped := strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+		body := `{"` + key + `":"` + value + `"}`
+		got, err := jsonPointer(body, "/"+escaped)
+		if err != nil || got != value {
+			t.Fatalf("jsonPointer(%q, %q) = %q, %v (want %q)", body, "/"+escaped, got, err, value)
+		}
+	})
+}

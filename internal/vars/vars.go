@@ -93,19 +93,6 @@ func Resolve(input string, scope Scope) (string, []string) {
 	return out, missing
 }
 
-// ResolveKVs resolves visible values, keeping the rows intact.
-func ResolveKVs(kvs []model.KV, scope Scope) []model.KV {
-	out := make([]model.KV, len(kvs))
-	for i, kv := range kvs {
-		if kv.Enabled && kv.Kind != "file" {
-			kv.Value, _ = Resolve(kv.Value, scope)
-		}
-		kv.Key, _ = Resolve(kv.Key, scope)
-		out[i] = kv
-	}
-	return out
-}
-
 func pick(values []string) string {
 	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(values))))
 	if err != nil {

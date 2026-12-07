@@ -1,3 +1,4 @@
+import { callPlugin, callPluginWith, channel } from "./api.js";
 import { button, el, field, input, modal, textarea, toast, uid } from "./dom.js";
 
 const maxSize = 1 << 20;
@@ -58,7 +59,7 @@ export function openSocket() {
       connection = current;
       status.textContent = "正在连接…";
       refresh();
-      current.events = window.mygo.channel((event) => {
+      current.events = channel((event) => {
         if (connection !== current) return;
         if (event.type === "open") {
           current.ready = true;
@@ -79,9 +80,10 @@ export function openSocket() {
         }
       }, 30000);
       try {
-        await window.mygo.callWith("plugin:websocket.Connect", [request, current.events], { signal: current.controller.signal });
+        await callPluginWith("plugin:websocket.Connect", [request, current.events], { signal: current.controller.signal });
       } finally {
         clearTimeout(timeout);
+        clearTimeout(current.closeTimer);
         current.events.close();
         if (connection === current) {
           connection = null;
@@ -107,9 +109,16 @@ export function openSocket() {
       current.controller.abort();
       return;
     }
+    current.closeTimer = setTimeout(() => {
+      if (connection === current) {
+        current.controller.abort();
+        status.textContent = "已强制断开";
+      }
+    }, 3000);
     try {
-      await window.mygo.call("plugin:websocket.Send", current.id, ++current.seq, { type: "close", code: 1000 });
+      await callPlugin("plugin:websocket.Send", current.id, ++current.seq, { type: "close", code: 1000 });
     } catch {
+      clearTimeout(current.closeTimer);
       current.controller.abort();
       status.textContent = "已断开";
     }
@@ -132,7 +141,7 @@ export function openSocket() {
       } else if (new TextEncoder().encode(data).length > maxSize) {
         throw new Error("消息超过 1 MiB");
       }
-      await window.mygo.call("plugin:websocket.Send", current.id, ++current.seq, payload);
+      await callPlugin("plugin:websocket.Send", current.id, ++current.seq, payload);
       append(payload.type === "binary" ? "发送二进制（Base64）" : "发送文本", data);
     } catch (err) {
       toast(err.message || "发送失败", "error");

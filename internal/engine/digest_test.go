@@ -57,3 +57,17 @@ func TestDigestReplaysBodyAndScopesCredentialsToOriginalOrigin(t *testing.T) {
 		t.Fatalf("Digest flow = %+v, err = %v", response, err)
 	}
 }
+
+func FuzzDigestChallengeParsing(f *testing.F) {
+	f.Add(`Digest	realm="api,realm", nonce="n1", algorithm=SHA-256, qop="auth"`)
+	f.Add(`Basic realm="x", Digest realm="y", nonce="n2", algorithm=MD5, Digest realm="z", nonce="n3", algorithm=SHA-512-256`)
+	f.Fuzz(func(t *testing.T, header string) {
+		c := chooseDigest([]string{header})
+		if c != nil {
+			h := c.header("GET", "/test", "u", "p", "cnonce")
+			if !strings.HasPrefix(h, "Digest ") {
+				t.Fatalf("invalid digest header: %q", h)
+			}
+		}
+	})
+}

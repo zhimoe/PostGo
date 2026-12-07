@@ -160,12 +160,10 @@ func (s *Store) loadSession(tx *bolt.Tx) ([]byte, error) {
 	return json.Marshal(fields, json.Deterministic(true))
 }
 
-// SaveSession replaces a complete session, for programmatic callers.
-func (s *Store) SaveSession(data []byte) error {
-	return s.db.Update(func(tx *bolt.Tx) error { return s.replaceSession(tx, data) })
-}
-
 func (s *Store) replaceSession(tx *bolt.Tx, data []byte) error {
+	if len(data) > maxSessionSize {
+		return errors.New("会话数据过大")
+	}
 	if err := tx.DeleteBucket(sessionTabsBucket); err != nil {
 		return err
 	}

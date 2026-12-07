@@ -187,7 +187,21 @@ function openCookieManager() {
   modal({
     title: "管理 Cookie",
     width: "820px",
-    body: el("div", { class: "form" }, field("域", domain), list),
+    body: el("div", { class: "form" },
+      el("div", { class: "inline-field" },
+        field("域", domain),
+        button("清空全部", async () => {
+          if (!cookies.length) return;
+          if (!(await confirmDialog({ title: "清空 Cookie", message: "确定清空全部已保存的 Cookie 吗？", confirmText: "清空", danger: true }))) return;
+          try {
+            await call("ClearCookies");
+            toast("已清空全部 Cookie", "info");
+            await refresh();
+          } catch (err) {
+            toast(err.message || "无法清空 Cookie", "error");
+          }
+        }, { variant: "ghost" })),
+      list),
     actions: [{ label: "关闭" }],
   });
   refresh();
@@ -559,13 +573,9 @@ export function openCurlImport(text, currentTab, actions) {
     try {
       const result = await call("ParseCurl", raw);
       parsed = result;
-      importNew.disabled = false;
-      replace.disabled = !currentTab;
       renderPreview(result);
     } catch (err) {
       parsed = null;
-      importNew.disabled = true;
-      replace.disabled = true;
       clear(preview);
       clear(warningBox);
       errorBox.textContent = err.message || "解析失败";

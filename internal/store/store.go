@@ -87,6 +87,8 @@ func open(dir string, codec codec) (*Store, error) {
 
 func (s *Store) initialize() error {
 	var files map[string][32]byte
+	var corruptLegacy string
+	migrationKey := []byte("legacy-migration")
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		for _, name := range [][]byte{configBucket, historyBucket, summaryBucket, collectionsBucket, environmentsBucket, sessionTabsBucket} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
@@ -110,14 +112,17 @@ func (s *Store) initialize() error {
 			}
 		default:
 			files = map[string][32]byte{}
-			if err := s.migrateLegacy(tx, files); err != nil {
+			var err error
+			corruptLegacy, err = s.migrateLegacy(tx, files)
+			if err != nil {
 				return err
 			}
 		}
-		migrationKey := []byte("legacy-migration")
 		if files != nil {
-			if err := s.put(tx, configBucket, migrationKey, files); err != nil {
-				return err
+			if len(files) > 0 {
+				if err := s.put(tx, configBucket, migrationKey, files); err != nil {
+					return err
+				}
 			}
 		} else if previous := config.Get(migrationKey); len(previous) != 0 {
 			if err := s.decode(configBucket, migrationKey, previous, &files); err != nil {
@@ -125,7 +130,7 @@ func (s *Store) initialize() error {
 			}
 		}
 		normalize(&s.data)
-		s.pruneRecent()
+		pruneRecent(&s.data)
 		if err := pruneHistory(tx, s.data.Settings.MaxHistory); err != nil {
 			return err
 		}
@@ -141,6 +146,9 @@ func (s *Store) initialize() error {
 	})
 	if err != nil {
 		return err
+	}
+	if corruptLegacy != "" {
+		_ = os.Rename(corruptLegacy, corruptLegacy+".bad-"+time.Now().Format("20060102-150405"))
 	}
 	for name, fingerprint := range files {
 		path := filepath.Join(s.dir, name)
@@ -164,26 +172,28 @@ func (s *Store) initialize() error {
 			}
 		}
 	}
+	if len(files) > 0 {
+		_ = s.db.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket(configBucket).Delete(migrationKey)
+		})
+	}
 	return nil
 }
 
-func (s *Store) migrateLegacy(tx *bolt.Tx, files map[string][32]byte) error {
+func (s *Store) migrateLegacy(tx *bolt.Tx, files map[string][32]byte) (string, error) {
 	path := filepath.Join(s.dir, workspaceFile)
 	raw, err := os.ReadFile(path)
+	var corruptLegacy string
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		s.data = seedWorkspace()
 	case err != nil:
-		return err
+		return "", err
 	default:
 		files[workspaceFile] = sha256.Sum256(raw)
 		if err := json.Unmarshal(raw, &s.data); err != nil {
-			if s.codec.aead != nil {
-				if err := s.put(tx, configBucket, []byte("workspace-recovery"), raw); err != nil {
-					return err
-				}
-			} else if err := os.Rename(path, path+".bad-"+time.Now().Format("20060102-150405")); err != nil {
-				return err
+			if s.codec.aead == nil {
+				corruptLegacy = path
 			}
 			s.data = seedWorkspace()
 		}
@@ -194,19 +204,19 @@ func (s *Store) migrateLegacy(tx *bolt.Tx, files map[string][32]byte) error {
 		}
 		model.RedactHistory(&entry)
 		if _, err := s.insertHistory(tx, entry); err != nil {
-			return err
+			return "", err
 		}
 	}
 	s.data.History = nil
 	session, err := os.ReadFile(filepath.Join(s.dir, sessionFile))
 	if err == nil {
 		files[sessionFile] = sha256.Sum256(session)
-		return s.put(tx, configBucket, sessionKey, session)
+		return corruptLegacy, s.put(tx, configBucket, sessionKey, session)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
-	return nil
+	return corruptLegacy, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -218,27 +228,53 @@ func (s *Store) CheckExportPath(path string) error {
 	if err != nil {
 		return err
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
 	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	parent, err = filepath.Abs(parent)
-	if err != nil {
-		return err
-	}
-	target, _ := os.Stat(path)
-	for _, reserved := range []string{databaseFile, workspaceFile, sessionFile, "key-id", passphraseSaltFile, "postgo.log", "postgo.log.1"} {
-		if strings.EqualFold(dir, parent) && strings.EqualFold(filepath.Base(path), reserved) {
-			return errors.New("目标文件由 PostGo 工作区使用")
+	check := func(candidate string) error {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(candidate))
+		if err != nil {
+			return err
 		}
-		if target != nil {
-			if protected, err := os.Stat(filepath.Join(dir, reserved)); err == nil && os.SameFile(protected, target) {
+		parent, err = filepath.Abs(parent)
+		if err != nil {
+			return err
+		}
+		target, _ := os.Stat(candidate)
+		for _, reserved := range []string{databaseFile, workspaceFile, sessionFile, "key-id", passphraseSaltFile, "postgo.log", "postgo.log.1"} {
+			if strings.EqualFold(dir, parent) && strings.EqualFold(filepath.Base(candidate), reserved) {
 				return errors.New("目标文件由 PostGo 工作区使用")
 			}
+			if target != nil {
+				if protected, err := os.Stat(filepath.Join(dir, reserved)); err == nil && os.SameFile(protected, target) {
+					return errors.New("目标文件由 PostGo 工作区使用")
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(path); err != nil {
+		return err
+	}
+	// Resolve symlink chains (including dangling symlinks) so a symlink outside
+	// the workspace cannot point to a non-existent reserved file inside s.dir.
+	current := path
+	for range 16 {
+		info, err := os.Lstat(current)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		dest, err := os.Readlink(current)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(current), dest)
+		}
+		current = dest
+		if err := check(current); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -303,13 +339,48 @@ func (s *Store) EffectiveAuth(auth model.Auth, collectionID, itemID string) mode
 	return model.EffectiveAuth(auth, FindCollection(&s.data, collectionID), itemID)
 }
 
-// Snapshot includes the complete retained history for programmatic callers.
-func (s *Store) Snapshot() model.Workspace {
+// SavedRequest returns a clone of a single saved request without cloning the workspace.
+func (s *Store) SavedRequest(collectionID, itemID string) (model.Request, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := model.CloneWorkspace(s.data)
-	out.History, _, _ = s.historyPage(0, out.Settings.MaxHistory, "", false)
-	return out
+	_, item := FindRequest(&s.data, collectionID, itemID)
+	if item == nil || item.Request == nil {
+		return model.Request{}, false
+	}
+	return model.CloneRequest(*item.Request), true
+}
+
+// UpdateMeta updates manifest-level metadata (settings, globals, active environment,
+// recent files) without cloning or diffing collections and environments.
+func (s *Store) UpdateMeta(fn func(*model.Workspace) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.data
+	next.Settings.TLSProfiles = slices.Clone(s.data.Settings.TLSProfiles)
+	next.Globals = model.CloneKVs(s.data.Globals)
+	next.RecentHTTP = slices.Clone(s.data.RecentHTTP)
+	if err := fn(&next); err != nil {
+		return err
+	}
+	normalize(&next)
+	manifest := manifestFor(next)
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		if next.Settings.MaxHistory != s.data.Settings.MaxHistory {
+			if err := pruneHistory(tx, next.Settings.MaxHistory); err != nil {
+				return err
+			}
+		}
+		return s.put(tx, configBucket, manifestKey, manifest)
+	}); err != nil {
+		return fmt.Errorf("save workspace: %w", err)
+	}
+	s.data.Version = next.Version
+	s.data.Settings = next.Settings
+	s.data.ActiveEnvironment = next.ActiveEnvironment
+	s.data.Globals = next.Globals
+	s.data.RecentHTTP = next.RecentHTTP
+	s.history.trim(next.Settings.MaxHistory)
+	return nil
 }
 
 // Update commits a candidate configuration before publishing it.
@@ -339,7 +410,7 @@ func (s *Store) Update(fn func(*model.Workspace) error) error {
 
 // AddRecentHTTP puts path first in the recent .http files.
 func (s *Store) AddRecentHTTP(path string) error {
-	return s.Update(func(w *model.Workspace) error {
+	return s.UpdateMeta(func(w *model.Workspace) error {
 		w.RecentHTTP = pushRecent(w.RecentHTTP, path)
 		return nil
 	})
@@ -347,20 +418,20 @@ func (s *Store) AddRecentHTTP(path string) error {
 
 // RemoveRecentHTTP forgets a recent .http file.
 func (s *Store) RemoveRecentHTTP(path string) error {
-	return s.Update(func(w *model.Workspace) error {
+	return s.UpdateMeta(func(w *model.Workspace) error {
 		w.RecentHTTP = slices.DeleteFunc(w.RecentHTTP, func(p string) bool { return p == path })
 		return nil
 	})
 }
 
-func (s *Store) pruneRecent() {
-	kept := make([]string, 0, len(s.data.RecentHTTP))
-	for _, path := range s.data.RecentHTTP {
+func pruneRecent(w *model.Workspace) {
+	kept := make([]string, 0, len(w.RecentHTTP))
+	for _, path := range w.RecentHTTP {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			kept = append(kept, path)
 		}
 	}
-	s.data.RecentHTTP = kept
+	w.RecentHTTP = kept
 }
 
 func pushRecent(paths []string, path string) []string {
@@ -391,9 +462,6 @@ func normalize(w *model.Workspace) {
 	}
 	if w.Globals == nil {
 		w.Globals = []model.KV{}
-	}
-	if w.History == nil {
-		w.History = []model.HistoryEntry{}
 	}
 	if w.RecentHTTP == nil {
 		w.RecentHTTP = []string{}

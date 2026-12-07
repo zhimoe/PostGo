@@ -121,12 +121,25 @@ func (s *Store) RestoreBackup(path, password string) error {
 }
 
 func (s *Store) restoreBackup(backup workspaceBackup) error {
+	if len(backup.Session) > maxSessionSize {
+		return errors.New("备份中的会话数据过大")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := backup.Workspace
 	history := next.History
 	next.History = nil
 	normalize(&next)
+	if next.Settings.TimeoutSec > 3600 {
+		next.Settings.TimeoutSec = 3600
+	}
+	if next.Settings.MaxHistory < 20 {
+		next.Settings.MaxHistory = 200
+	}
+	if next.Settings.MaxHistory > 2000 {
+		next.Settings.MaxHistory = 2000
+	}
+	pruneRecent(&next)
 	var index historyIndex
 	if err := s.db.Update(func(tx *bolt.Tx) error {
 		if err := pruneHistory(tx, 0); err != nil {

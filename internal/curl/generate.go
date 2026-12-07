@@ -133,12 +133,18 @@ func Generate(req model.Request, opts GenerateOptions) (string, error) {
 				continue
 			}
 			value := resolve(kv.Value)
-			if kv.Kind == "file" {
-				value = "@" + value
-			} else if kv.Kind == "file-text" {
-				value = "<" + value
+			switch kv.Kind {
+			case "file":
+				bodyArgs = append(bodyArgs, arg("-F", resolve(kv.Key)+"=@"+value))
+			case "file-text":
+				bodyArgs = append(bodyArgs, arg("-F", resolve(kv.Key)+"=<"+value))
+			default:
+				if strings.HasPrefix(value, "@") || strings.HasPrefix(value, "<") {
+					bodyArgs = append(bodyArgs, arg("--form-string", resolve(kv.Key)+"="+value))
+				} else {
+					bodyArgs = append(bodyArgs, arg("-F", resolve(kv.Key)+"="+value))
+				}
 			}
-			bodyArgs = append(bodyArgs, arg("-F", resolve(kv.Key)+"="+value))
 		}
 	case "binary":
 		if req.Body.File != "" {
@@ -249,8 +255,6 @@ func contentTypeOf(lang string) string {
 		return "text/html"
 	case "javascript":
 		return "application/javascript"
-	case "text":
-		return "text/plain"
 	}
 	return "text/plain"
 }
@@ -259,7 +263,32 @@ func quoteFor(shell string) func(string) string {
 	switch strings.ToLower(shell) {
 	case "cmd":
 		return func(s string) string {
-			return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+			var b strings.Builder
+			b.WriteByte('"')
+			slashes := 0
+			for i := range len(s) {
+				switch s[i] {
+				case '\\':
+					slashes++
+				case '"':
+					for range slashes*2 + 1 {
+						b.WriteByte('\\')
+					}
+					b.WriteByte('"')
+					slashes = 0
+				default:
+					for range slashes {
+						b.WriteByte('\\')
+					}
+					b.WriteByte(s[i])
+					slashes = 0
+				}
+			}
+			for range slashes * 2 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			return b.String()
 		}
 	case "powershell":
 		return func(s string) string {

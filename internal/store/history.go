@@ -221,8 +221,14 @@ func (s *Store) HistoryPage(offset, limit int, search string, summaries bool) ([
 func (s *Store) historyPage(offset, limit int, search string, summaries bool) ([]model.HistoryEntry, int, error) {
 	results := []model.HistoryEntry{}
 	total := 0
+	if limit < 0 {
+		limit = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
 	search = strings.ToLower(strings.TrimSpace(search))
-	err := s.db.View(func(tx *bolt.Tx) error {
+	collect := func(tx *bolt.Tx) error {
 		if search == "" {
 			total = len(s.history.ordered)
 		}
@@ -251,7 +257,11 @@ func (s *Store) historyPage(offset, limit int, search string, summaries bool) ([
 			results = append(results, entry)
 		}
 		return nil
-	})
+	}
+	if summaries {
+		return results, total, collect(nil)
+	}
+	err := s.db.View(collect)
 	return results, total, err
 }
 

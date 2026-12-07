@@ -69,6 +69,7 @@ func systemCodec(dir string) (codec, error) {
 		key := make([]byte, 32)
 		rand.Read(key)
 		value = base64.StdEncoding.EncodeToString(key)
+		clear(key)
 		err = keyring.Set(service, account, value)
 	}
 	if err != nil {
@@ -78,6 +79,7 @@ func systemCodec(dir string) (codec, error) {
 	if err != nil || len(key) != 32 {
 		return codec{}, errors.New("工作区密钥无效")
 	}
+	defer clear(key)
 	return newCodec(key)
 }
 

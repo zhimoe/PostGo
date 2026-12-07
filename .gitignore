@@ -1,5 +1,6 @@
 /build/
 /dist/
 /.mygo/
+/.idea/
 .DS_Store
 *.log

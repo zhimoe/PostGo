@@ -44,13 +44,35 @@ type request struct {
 	Description any    `json:"description,omitempty"`
 }
 
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if strings.HasPrefix(trimmed, `"`) {
+		var single string
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		if single != "" {
+			*s = []string{single}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	*s = list
+	return nil
+}
+
 type urlT struct {
-	Raw      string   `json:"raw,omitempty"`
-	Protocol string   `json:"protocol,omitempty"`
-	Host     []string `json:"host,omitempty"`
-	Port     string   `json:"port,omitempty"`
-	Path     []string `json:"path,omitempty"`
-	Query    []kv     `json:"query,omitempty"`
+	Raw      string     `json:"raw,omitempty"`
+	Protocol string     `json:"protocol,omitempty"`
+	Host     stringList `json:"host,omitempty"`
+	Port     string     `json:"port,omitempty"`
+	Path     stringList `json:"path,omitempty"`
+	Query    []kv       `json:"query,omitempty"`
 }
 
 // UnmarshalJSON accepts a plain URL string as well as Postman's object.
@@ -74,7 +96,7 @@ type kv struct {
 	Type        string `json:"type,omitempty"`
 	Disabled    bool   `json:"disabled,omitempty"`
 	Enabled     *bool  `json:"enabled,omitempty"`
-	Description string `json:"description,omitempty"`
+	Description any    `json:"description,omitempty"`
 	Src         any    `json:"src,omitempty"`
 }
 
@@ -154,6 +176,9 @@ func Import(data []byte) ([]model.Collection, []model.Environment, []string, err
 		var environments []model.Environment
 		for _, e := range d.Environments {
 			environments = append(environments, convertEnvironment(e))
+		}
+		if len(collections) == 0 && len(environments) == 0 {
+			return nil, nil, warnings, errors.New("Postman 文档中没有可导入的集合或环境")
 		}
 		return collections, environments, warnings, nil
 	case probe["info"] != nil || probe["item"] != nil:
@@ -261,7 +286,6 @@ func convertRequest(it item, warnings *[]string) (model.Request, bool) {
 			req.URL = buildURL(pr.URL)
 		}
 	}
-	req.Name = strings.TrimSpace(it.Name)
 	if req.Name == "" {
 		req.Name = req.Method + " " + req.URL
 	}
@@ -275,7 +299,7 @@ func convertRequest(it item, warnings *[]string) (model.Request, bool) {
 		}
 		req.Headers = append(req.Headers, model.KV{
 			ID: idgen.New("h_"), Key: h.Key, Value: h.Value,
-			Description: h.Description, Enabled: !h.Disabled,
+			Description: text(h.Description), Enabled: !h.Disabled,
 		})
 	}
 	for _, q := range pr.URL.Query {
@@ -284,7 +308,7 @@ func convertRequest(it item, warnings *[]string) (model.Request, bool) {
 		}
 		req.Params = append(req.Params, model.KV{
 			ID: idgen.New("p_"), Key: q.Key, Value: q.Value,
-			Description: q.Description, Enabled: !q.Disabled,
+			Description: text(q.Description), Enabled: !q.Disabled,
 		})
 	}
 	if len(req.Params) == 0 {
@@ -316,7 +340,7 @@ func convertBody(b body, warnings *[]string) model.Body {
 		for _, kv := range b.URLEncoded {
 			out.URLEncoded = append(out.URLEncoded, model.KV{
 				ID: idgen.New("f_"), Key: kv.Key, Value: kv.Value,
-				Description: kv.Description, Enabled: !kv.Disabled,
+				Description: text(kv.Description), Enabled: !kv.Disabled,
 			})
 		}
 	case "formdata":
@@ -324,7 +348,7 @@ func convertBody(b body, warnings *[]string) model.Body {
 		for _, kv := range b.FormData {
 			entry := model.KV{
 				ID: idgen.New("f_"), Key: kv.Key, Value: kv.Value,
-				Description: kv.Description, Enabled: !kv.Disabled, Kind: "text",
+				Description: text(kv.Description), Enabled: !kv.Disabled, Kind: "text",
 			}
 			if kv.Type == "file" {
 				entry.Kind = "file"
@@ -376,7 +400,7 @@ func convertAuth(a *auth, warnings *[]string) model.Auth {
 		out.Type = "ntlm"
 		out.Username = get(a.NTLM, "username")
 		out.Password = get(a.NTLM, "password")
-		if domain := get(a.NTLM, "domain"); domain != "" && !strings.ContainsAny(out.Username, "\\@") {
+		if domain := get(a.NTLM, "domain"); domain != "" && !strings.Contains(out.Username, "\\") {
 			out.Username = domain + "\\" + out.Username
 		}
 	case "awsv4":

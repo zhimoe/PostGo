@@ -204,7 +204,7 @@ func (a *Service) MoveItem(srcCollectionID, itemID, dstCollectionID, parentID st
 		if item == nil {
 			return errors.New("项目不存在")
 		}
-		if item.Kind == "folder" && parentID != "" && store.ContainsItem(*item, parentID) {
+		if srcCollectionID == dstCollectionID && item.Kind == "folder" && parentID != "" && store.ContainsItem(*item, parentID) {
 			return errors.New("不能把文件夹移动到它自己里面")
 		}
 		if parentID != "" {
@@ -267,7 +267,7 @@ func (a *Service) DeleteEnvironment(id string) error {
 
 // SetActiveEnvironment chooses the variables environment.
 func (a *Service) SetActiveEnvironment(id string) error {
-	return a.store.Update(func(w *model.Workspace) error {
+	return a.store.UpdateMeta(func(w *model.Workspace) error {
 		if id == "" {
 			w.ActiveEnvironment = ""
 			return nil
@@ -285,7 +285,7 @@ func (a *Service) SetActiveEnvironment(id string) error {
 // SaveGlobals replaces the global variables.
 func (a *Service) SaveGlobals(vars []model.KV) error {
 	vars = normalizeVars(vars)
-	return a.store.Update(func(w *model.Workspace) error {
+	return a.store.UpdateMeta(func(w *model.Workspace) error {
 		w.Globals = vars
 		return nil
 	})

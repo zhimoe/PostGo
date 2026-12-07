@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"postgo/internal/model"
 )
@@ -160,4 +161,34 @@ func TestTLSProfileAppliesOnlyToOriginalHTTPSOrigin(t *testing.T) {
 	if err != nil || response.Body != "target" {
 		t.Fatalf("redirect = %+v, err = %v", response, err)
 	}
+}
+
+func FuzzEventStreamUTF8AndTruncation(f *testing.F) {
+	f.Add([]byte("data: hello\n\n"))
+	f.Add([]byte{0xff, 0xfe, '\n', 0x80, 'a'})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var emitted strings.Builder
+		preview, total, truncated, err := readEventStream(bytes.NewReader(data), func(chunk string) error {
+			emitted.WriteString(chunk)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != len(data) {
+			t.Fatalf("total = %d, want %d", total, len(data))
+		}
+		if preview != emitted.String() {
+			t.Fatal("preview diverged from emitted chunks")
+		}
+		if !utf8.ValidString(preview) {
+			t.Fatal("preview is not valid UTF-8")
+		}
+		if len(preview) > maxEventPreview {
+			t.Fatalf("preview exceeded cap: %d > %d", len(preview), maxEventPreview)
+		}
+		if len(data) <= maxEventPreview/3-utf8.UTFMax && truncated {
+			t.Fatalf("short payload (%d bytes) falsely marked truncated", len(data))
+		}
+	})
 }

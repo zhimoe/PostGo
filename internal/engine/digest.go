@@ -33,10 +33,12 @@ func (t digestTransport) RoundTrip(request *http.Request) (*http.Response, error
 	if request.Body != nil {
 		retry.Body, err = request.GetBody()
 		if err != nil {
-			response.Body.Close()
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	response.Body.Close()
 			return nil, err
 		}
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 	response.Body.Close()
 	var nonce [16]byte
 	rand.Read(nonce[:])
@@ -60,12 +62,13 @@ func chooseDigest(headers []string) *digestChallenge {
 		for _, segment := range splitChallenge(header) {
 			segment = strings.TrimSpace(segment)
 			key, value, hasValue := strings.Cut(segment, "=")
-			if strings.HasPrefix(strings.ToLower(segment), "digest ") {
+			if len(segment) > len("digest") && strings.EqualFold(segment[:len("digest")], "digest") &&
+				(segment[len("digest")] == ' ' || segment[len("digest")] == '\t') {
 				if candidate := digestFrom(parameters); candidate != nil && (best == nil || candidate.strength > best.strength) {
 					best = candidate
 				}
 				parameters = make(map[string]string)
-				key = key[len("digest "):]
+				key = key[len("digest")+1:]
 			} else if !hasValue || strings.ContainsAny(strings.TrimSpace(key), " \t") {
 				if candidate := digestFrom(parameters); candidate != nil && (best == nil || candidate.strength > best.strength) {
 					best = candidate

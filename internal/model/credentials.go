@@ -99,7 +99,7 @@ func RedactHistoryAuth(entry *HistoryEntry, effective Auth) {
 	r.Auth.Token = redactLiteral(r.Auth.Token)
 	r.Auth.Value = redactLiteral(r.Auth.Value)
 	isSecret := func(key string) bool {
-		return IsSensitiveName(key) || effective.Type == "apikey" && strings.EqualFold(key, effective.Key)
+		return IsSensitiveName(key) || (effective.Type == "apikey" && effective.Key != "" && strings.EqualFold(key, effective.Key))
 	}
 	for i, row := range r.Headers {
 		if isSecret(row.Key) {
@@ -114,52 +114,87 @@ func RedactHistoryAuth(entry *HistoryEntry, effective Auth) {
 		}
 	}
 	r.URL = redactURL(r.URL, isSecret, true)
-	if r.Body.Type == "raw" {
-		var contentType string
-		for _, header := range r.Headers {
-			if header.Enabled && strings.EqualFold(header.Key, "Content-Type") {
-				contentType = header.Value
-				break
-			}
+	var contentType string
+	for _, header := range r.Headers {
+		if header.Enabled && strings.EqualFold(header.Key, "Content-Type") {
+			contentType = header.Value
+			break
 		}
+	}
+	if r.Body.Type == "raw" {
 		r.Body.Raw = redactBody(r.Body.Raw, contentType, r.Body.Lang, isSecret, true)
 	}
+	if r.Body.Type == "curl-data" {
+		for i, part := range r.Body.Data {
+			if part.Mode == "" && part.Text != "" {
+				if strings.Contains(part.Text, "=") && !strings.HasPrefix(strings.TrimSpace(part.Text), "{") && !strings.HasPrefix(strings.TrimSpace(part.Text), "[") && !strings.HasPrefix(strings.TrimSpace(part.Text), "<") {
+					r.Body.Data[i].Text = redactForm(part.Text, isSecret, true)
+				} else {
+					r.Body.Data[i].Text = redactBody(part.Text, contentType, "", isSecret, true)
+				}
+			}
+		}
+	}
 	if r.Body.Type == "graphql" {
+		if containsTextCredential(r.Body.GraphQL.Query, isSecret) {
+			r.Body.GraphQL.Query = ""
+		}
 		r.Body.GraphQL.Variables = redactBody(r.Body.GraphQL.Variables, "application/json", "json", isSecret, true)
 	}
-	entry.Redacted = entry.Redacted || r.URL != previous.URL || r.Auth != previous.Auth ||
-		!slices.Equal(r.Params, previous.Params) || !slices.Equal(r.Headers, previous.Headers) ||
-		!slices.Equal(r.Body.FormData, previous.Body.FormData) || !slices.Equal(r.Body.URLEncoded, previous.Body.URLEncoded) ||
-		r.Body.Raw != previous.Body.Raw || r.Body.GraphQL.Variables != previous.Body.GraphQL.Variables
+	responseRedacted := false
 	if entry.Response != nil {
+		prevResp := entry.Response
 		entry.Response = CloneResponse(entry.Response)
+		if len(entry.Response.Cookies) > 0 {
+			responseRedacted = true
+		}
 		entry.Response.Cookies = nil
 		entry.Response.Body = redactBody(entry.Response.Body, entry.Response.ContentType, "", isSecret, false)
+		if entry.Response.Body != prevResp.Body {
+			responseRedacted = true
+		}
 		headers := entry.Response.Headers[:0]
 		for _, header := range entry.Response.Headers {
 			if !isSecret(header.Name) {
 				headers = append(headers, header)
+			} else {
+				responseRedacted = true
 			}
 		}
 		entry.Response.Headers = headers
-		if entry.Response.IsBinary && entry.Response.BodyBase64 != "" && strings.Contains(strings.ToLower(entry.Response.ContentType), "json") {
+		ctLower := strings.ToLower(entry.Response.ContentType)
+		if entry.Response.IsBinary && entry.Response.BodyBase64 != "" &&
+			(strings.Contains(ctLower, "json") || strings.Contains(ctLower, "xml") || strings.Contains(ctLower, "form") || strings.Contains(ctLower, "text")) {
 			entry.Response.BodyBase64 = ""
 			entry.Response.Truncated = true
+			responseRedacted = true
 		}
 		entry.Response.URL = redactURL(entry.Response.URL, isSecret, false)
+		if entry.Response.URL != prevResp.URL {
+			responseRedacted = true
+		}
 		for i, hop := range entry.Response.Redirects {
 			entry.Response.Redirects[i] = redactURL(hop, isSecret, false)
+			if entry.Response.Redirects[i] != prevResp.Redirects[i] {
+				responseRedacted = true
+			}
 		}
 	}
+	entry.Redacted = entry.Redacted || responseRedacted || r.URL != previous.URL || r.Auth != previous.Auth ||
+		!slices.Equal(r.Params, previous.Params) || !slices.Equal(r.Headers, previous.Headers) ||
+		!slices.Equal(r.Body.FormData, previous.Body.FormData) || !slices.Equal(r.Body.URLEncoded, previous.Body.URLEncoded) ||
+		!slices.Equal(r.Body.Data, previous.Body.Data) ||
+		r.Body.Raw != previous.Body.Raw || r.Body.GraphQL.Query != previous.Body.GraphQL.Query ||
+		r.Body.GraphQL.Variables != previous.Body.GraphQL.Variables
 }
 
 var standaloneTemplate = regexp.MustCompile(`^\{\{\s*[^{}\s]+\s*\}\}$`)
 
 func redactLiteral(value string) string {
 	template := value
-	for _, prefix := range []string{"Bearer ", "Basic "} {
-		if rest, ok := strings.CutPrefix(template, prefix); ok {
-			template = rest
+	for _, prefix := range []string{"bearer ", "basic "} {
+		if len(template) >= len(prefix) && strings.EqualFold(template[:len(prefix)], prefix) {
+			template = template[len(prefix):]
 			break
 		}
 	}
@@ -204,7 +239,7 @@ func redactForm(encoded string, secret func(string) bool, keepTemplates bool) st
 	return strings.Join(fields, "&")
 }
 
-var textCredentialField = regexp.MustCompile(`(?:^|[\s"';&])([a-zA-Z0-9_.-]+)\s*["']?\s*[:=]`)
+var textCredentialField = regexp.MustCompile(`(?:^|[\s"';&,(\[{])([a-zA-Z0-9_.-]+)\s*["']?\s*[:=]`)
 
 func redactBody(body, contentType, language string, secret func(string) bool, keepTemplates bool) string {
 	text := strings.TrimSpace(body)
@@ -221,10 +256,13 @@ func redactBody(body, contentType, language string, secret func(string) bool, ke
 		}
 		return redactJSON(body, secret, keepTemplates)
 	case language == "xml" || strings.HasSuffix(media, "/xml") || strings.HasSuffix(media, "+xml"):
-		if xmlContainsCredential(body, secret) {
+		if xmlContainsCredential(body, secret, true) {
 			return ""
 		}
 	default:
+		if strings.HasPrefix(text, "<") && xmlContainsCredential(body, secret, false) {
+			return ""
+		}
 		if containsTextCredential(body, secret) {
 			return ""
 		}
@@ -242,12 +280,15 @@ func containsTextCredential(body string, secret func(string) bool) bool {
 	return false
 }
 
-func xmlContainsCredential(body string, secret func(string) bool) bool {
+func xmlContainsCredential(body string, secret func(string) bool, strict bool) bool {
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return !errors.Is(err, io.EOF)
+			if errors.Is(err, io.EOF) {
+				return false
+			}
+			return strict
 		}
 		if start, ok := token.(xml.StartElement); ok {
 			if secret(start.Name.Local) {

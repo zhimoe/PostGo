@@ -80,7 +80,7 @@ func (j *CookieJar) Matching(u *url.URL) []model.Cookie {
 			Secure: record.Secure, HTTPOnly: record.HTTPOnly, SameSite: sameSite(http.SameSite(record.SameSite)),
 		}
 		if !record.Expires.IsZero() {
-			c.Expires = record.Expires.Format(time.RFC3339)
+			c.Expires = record.Expires.UTC().Format(time.RFC3339)
 		}
 		out = append(out, c)
 	}
@@ -97,6 +97,11 @@ func (j *CookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	defer j.mu.Unlock()
 	next := slices.DeleteFunc(slices.Clone(j.records), expiredCookie)
 	changed := len(next) != len(j.records)
+	type appliedCookie struct {
+		url    *url.URL
+		cookie *http.Cookie
+	}
+	var applied []appliedCookie
 	now := time.Now()
 	for _, cookie := range cookies {
 		if cookie == nil {
@@ -112,25 +117,32 @@ func (j *CookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		}
 		index := slices.IndexFunc(next, func(old model.StoredCookie) bool { return sameCookie(old, record) })
 		remove := cookie.MaxAge < 0 || expiredCookie(record)
-		if remove && index >= 0 {
+		if remove {
+			if index < 0 {
+				continue
+			}
 			next = slices.Delete(next, index, index+1)
-		} else if !remove && index < 0 {
+		} else if index < 0 {
 			next = append(next, record)
-		} else if !remove {
+		} else {
 			next[index] = record
 		}
 		c := httpCookie(record)
 		if remove {
 			c.MaxAge = -1
 		}
-		j.jar.SetCookies(cookieURL(record.Host, record.Path), []*http.Cookie{c})
+		applied = append(applied, appliedCookie{url: cookieURL(record.Host, record.Path), cookie: c})
 		changed = true
 	}
-	j.records = next
 	if changed && j.save != nil {
 		if err := j.save(next); err != nil {
 			log.Printf("保存 Cookie: %v", err)
+			return
 		}
+	}
+	j.records = next
+	for _, item := range applied {
+		j.jar.SetCookies(item.url, []*http.Cookie{item.cookie})
 	}
 }
 
@@ -198,7 +210,7 @@ func (j *CookieJar) Edit(domain, path, name string, value *string) error {
 	defer j.mu.Unlock()
 	next := slices.DeleteFunc(slices.Clone(j.records), expiredCookie)
 	index := slices.IndexFunc(next, func(c model.StoredCookie) bool {
-		return c.Domain == domain && c.Path == path && c.Name == name
+		return strings.EqualFold(c.Domain, domain) && c.Path == path && c.Name == name
 	})
 	if index < 0 {
 		return errors.New("Cookie 不存在或已过期")

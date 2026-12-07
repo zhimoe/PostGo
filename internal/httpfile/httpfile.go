@@ -51,14 +51,6 @@ func Parse(content, path string) model.HTTPFile {
 		file.Name = "未命名.http"
 	}
 	lines := strings.Split(content, "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if match := varPattern.FindStringSubmatch(trimmed); match != nil {
-			v := model.KV{ID: idgen.New("v_"), Key: match[1], Value: strings.TrimSpace(match[2]), Enabled: true}
-			upsertVar(&file.Variables, v)
-			file.FileVars[v.Key] = v.Value
-		}
-	}
 
 	type section struct {
 		start int // 0-based index of first content line
@@ -66,6 +58,7 @@ func Parse(content, path string) model.HTTPFile {
 		title string
 	}
 	var sections []section
+	var preamble [][2]int
 	current := section{start: 0}
 	foundSeparator := false
 	for i, line := range lines {
@@ -74,6 +67,8 @@ func Parse(content, path string) model.HTTPFile {
 			current.end = i
 			if hasRequest(lines[current.start:i]) {
 				sections = append(sections, current)
+			} else {
+				preamble = append(preamble, [2]int{current.start, i})
 			}
 			foundSeparator = true
 			title := strings.TrimSpace(strings.TrimPrefix(trimmed, "###"))
@@ -84,6 +79,18 @@ func Parse(content, path string) model.HTTPFile {
 		sections = append(sections, current)
 	} else if !foundSeparator && hasRequest(lines) {
 		sections = append(sections, section{start: 0, end: len(lines)})
+	} else {
+		preamble = append(preamble, [2]int{current.start, len(lines)})
+	}
+	for _, span := range preamble {
+		for _, line := range lines[span[0]:span[1]] {
+			trimmed := strings.TrimSpace(line)
+			if match := varPattern.FindStringSubmatch(trimmed); match != nil {
+				v := model.KV{ID: idgen.New("v_"), Key: match[1], Value: strings.TrimSpace(match[2]), Enabled: true}
+				upsertVar(&file.Variables, v)
+				file.FileVars[v.Key] = v.Value
+			}
+		}
 	}
 	if len(sections) == 0 {
 		file.Errors = append(file.Errors, "文件中没有找到请求")
@@ -118,17 +125,24 @@ type parsedLine struct {
 	url    string
 }
 
-func requestLine(line string) *parsedLine {
-	match := methodPattern.FindStringSubmatch(line)
-	if match == nil {
-		return nil
+func stripHTTPVersion(rawURL string) string {
+	for _, suffix := range []string{" HTTP/1.0", " HTTP/1.1", " HTTP/2.0", " HTTP/2", " HTTP/3"} {
+		if len(rawURL) > len(suffix) && strings.EqualFold(rawURL[len(rawURL)-len(suffix):], suffix) {
+			return strings.TrimSpace(rawURL[:len(rawURL)-len(suffix)])
+		}
 	}
-	method := strings.ToUpper(match[1])
-	if methods[method] {
-		return &parsedLine{method: method, url: strings.TrimSpace(match[2])}
+	return rawURL
+}
+
+func requestLine(line string) *parsedLine {
+	if match := methodPattern.FindStringSubmatch(line); match != nil {
+		method := strings.ToUpper(match[1])
+		if methods[method] {
+			return &parsedLine{method: method, url: stripHTTPVersion(strings.TrimSpace(match[2]))}
+		}
 	}
 	if strings.Contains(line, "://") || strings.HasPrefix(line, "{{") || strings.HasPrefix(line, "/") {
-		return &parsedLine{method: "GET", url: line}
+		return &parsedLine{method: "GET", url: stripHTTPVersion(line)}
 	}
 	return nil
 }
@@ -283,7 +297,7 @@ func parseSection(lines []string, start, end int, title string, index int, path 
 	bodyText := strings.Join(bodyLines, "\n")
 	if bodyText != "" {
 		contentType, params, _ := mime.ParseMediaType(headerValue(req.Headers, "Content-Type"))
-		if contentType == "multipart/form-data" && params["boundary"] != "" && containsFileMarker(bodyLines) {
+		if contentType == "multipart/form-data" && params["boundary"] != "" {
 			rows, err := parseMultipart(bodyText, params["boundary"], path)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("multipart 请求体无效：%v", err))
@@ -319,9 +333,6 @@ func parseSection(lines []string, start, end int, title string, index int, path 
 		}
 	}
 	req.Params = query.Parse(req.URL)
-	if req.Headers == nil {
-		req.Headers = []model.KV{}
-	}
 	req.Settings.NoCookieJar = noCookie
 	req.Settings.NoLog = noLog
 	if noRedirect {
@@ -349,15 +360,6 @@ func parseSection(lines []string, start, end int, title string, index int, path 
 	result.HasScript = hasScript
 	result.Error = strings.Join(errs, "；")
 	return result, vars, errs
-}
-
-func containsFileMarker(lines []string) bool {
-	for _, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "< ") {
-			return true
-		}
-	}
-	return false
 }
 
 func parseMultipart(body, boundary, path string) ([]model.KV, error) {
@@ -472,8 +474,8 @@ func requestName(method, rawURL string) string {
 			name = u.Host + name
 		}
 	}
-	if len(name) > 80 {
-		name = name[:80]
+	if runes := []rune(name); len(runes) > 80 {
+		name = string(runes[:80])
 	}
 	return method + " " + name
 }
@@ -482,14 +484,14 @@ func requestName(method, rawURL string) string {
 // file.
 func Generate(collection model.Collection) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", collection.Name)
+	fmt.Fprintf(&b, "# %s\n", singleLine(collection.Name))
 	if collection.Description != "" {
 		fmt.Fprintf(&b, "# %s\n", strings.ReplaceAll(collection.Description, "\n", "\n# "))
 	}
 	b.WriteString("\n")
 	for _, v := range collection.Variables {
 		if v.Enabled && v.Key != "" {
-			fmt.Fprintf(&b, "@%s = %s\n", v.Key, v.Value)
+			fmt.Fprintf(&b, "@%s = %s\n", singleLine(v.Key), singleLine(v.Value))
 		}
 	}
 	if len(collection.Variables) > 0 {
@@ -601,7 +603,10 @@ func writeRequest(b *strings.Builder, req model.Request, name string, usedNames 
 	if body.Type == "binary" {
 		setHeader("Content-Type", "application/octet-stream")
 	}
-	if (body.Type == "raw" || body.Type == "graphql") && !hasHeader("Content-Type") {
+	if body.Type == "graphql" {
+		setHeader("Content-Type", "application/json")
+	}
+	if body.Type == "raw" && !hasHeader("Content-Type") {
 		if ct := contentTypeOf(body.Lang); ct != "" {
 			setHeader("Content-Type", ct)
 		}
@@ -612,7 +617,7 @@ func writeRequest(b *strings.Builder, req model.Request, name string, usedNames 
 	}
 	fmt.Fprintf(b, "%s %s\n", method, rawURL)
 	for _, h := range headers {
-		fmt.Fprintf(b, "%s: %s\n", h.Key, h.Value)
+		fmt.Fprintf(b, "%s: %s\n", singleLine(h.Key), singleLine(h.Value))
 	}
 	switch body.Type {
 	case "", "none":

@@ -1,4 +1,4 @@
-import { call, callWith } from "./api.js";
+import { call, callWith, channel } from "./api.js";
 import { button, el, field, input, modal, textarea, toast, fileBaseName } from "./dom.js";
 import { parseHeaderLines } from "./socket.js";
 
@@ -37,9 +37,9 @@ export function openGRPC() {
     status.textContent = "正在调用…";
     result.replaceChildren();
     let count = 0;
-    let channel;
+    let msgChannel;
     try {
-      channel = window.mygo.channel((message) => {
+      msgChannel = channel((message) => {
         count++;
         status.textContent = `已收到 ${count} 条消息`;
         result.prepend(el("div", { class: "socket-message" },
@@ -51,13 +51,13 @@ export function openGRPC() {
         address: address.value, method: method.value, json: request.value,
         metadata: parseHeaderLines(metadata.value),
       };
-      const response = await callWith("InvokeGRPC", [options, descriptorPath, channel], { signal: controller.signal });
+      const response = await callWith("InvokeGRPC", [options, descriptorPath, msgChannel], { signal: controller.signal });
       status.textContent = `${response.code} · ${response.durationMs} ms · ${count} 条消息` +
         (response.message ? " · " + response.message : "");
     } catch (err) {
       status.textContent = controller.signal.aborted ? "已取消" : err.message || "gRPC 调用失败";
     } finally {
-      channel?.close();
+      msgChannel?.close();
       controller = null;
       send.disabled = false;
       cancel.disabled = true;

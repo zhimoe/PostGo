@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"mime"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,6 +44,11 @@ type insomniaResource struct {
 	Authentication struct {
 		Kind                                                 string `json:"type"`
 		Username, Password, Token, Prefix, Key, Value, AddTo string
+		AccessKeyID                                          string `json:"accessKeyId"`
+		SecretAccessKey                                      string `json:"secretAccessKey"`
+		SessionToken                                         string `json:"sessionToken"`
+		Region                                               string `json:"region"`
+		Service                                              string `json:"service"`
 		Disabled                                             bool
 	} `json:"authentication"`
 }
@@ -115,9 +121,7 @@ func Insomnia(data []byte) ([]model.Collection, []model.Environment, []string, e
 			return
 		}
 		seen[resource.ID] = true
-		all := make(map[string]jsontext.Value, len(inherited)+len(resource.Data))
-		maps.Copy(all, inherited)
-		maps.Copy(all, resource.Data)
+		all := mergeInsomniaData(inherited, resource.Data, 0)
 		environments = append(environments, model.Environment{
 			ID: idgen.New("env_"), Name: cmp.Or(resource.Name, "Insomnia 环境"), Variables: insomniaVariables(all, ""),
 		})
@@ -164,6 +168,25 @@ func Insomnia(data []byte) ([]model.Collection, []model.Environment, []string, e
 	return collections, environments, warnings, nil
 }
 
+func mergeInsomniaData(base, override map[string]jsontext.Value, depth int) map[string]jsontext.Value {
+	all := make(map[string]jsontext.Value, len(base)+len(override))
+	maps.Copy(all, base)
+	for k, v := range override {
+		if prev, exists := all[k]; exists && depth < 16 && prev.Kind() == '{' && v.Kind() == '{' {
+			var prevMap, nextMap map[string]jsontext.Value
+			if json.Unmarshal(prev, &prevMap) == nil && json.Unmarshal(v, &nextMap) == nil {
+				merged := mergeInsomniaData(prevMap, nextMap, depth+1)
+				if raw, err := json.Marshal(merged, json.Deterministic(true)); err == nil {
+					all[k] = raw
+					continue
+				}
+			}
+		}
+		all[k] = v
+	}
+	return all
+}
+
 func insomniaVariables(data map[string]jsontext.Value, parent string) []model.KV {
 	var out []model.KV
 	for _, name := range slices.Sorted(maps.Keys(data)) {
@@ -198,6 +221,13 @@ func insomniaAuth(resource insomniaResource, warnings *[]string) model.Auth {
 		return model.Auth{Type: "none"}
 	case "basic":
 		return model.Auth{Type: "basic", Username: t(auth.Username), Password: t(auth.Password)}
+	case "digest":
+		return model.Auth{Type: "digest", Username: t(auth.Username), Password: t(auth.Password)}
+	case "ntlm":
+		return model.Auth{Type: "ntlm", Username: t(auth.Username), Password: t(auth.Password)}
+	case "iam", "awsv4":
+		return model.Auth{Type: "awsv4", Username: t(auth.AccessKeyID), Password: t(auth.SecretAccessKey),
+			Token: t(auth.SessionToken), Region: t(auth.Region), Service: t(auth.Service)}
 	case "apikey":
 		where := "header"
 		if strings.EqualFold(auth.AddTo, "query") || strings.EqualFold(auth.AddTo, "queryParams") {
@@ -232,11 +262,15 @@ func insomniaRequest(resource insomniaResource, warnings *[]string) model.Reques
 		hasContentType = hasContentType || (!header.Disabled && strings.EqualFold(header.Name, "Content-Type"))
 	}
 	body := resource.Body
-	switch body.MimeType {
+	media, _, _ := mime.ParseMediaType(body.MimeType)
+	if media == "" {
+		media = strings.TrimSpace(body.MimeType)
+	}
+	switch media {
 	case "application/x-www-form-urlencoded", "multipart/form-data":
 		r.Body.Type = "urlencoded"
 		fields := &r.Body.URLEncoded
-		if body.MimeType == "multipart/form-data" {
+		if media == "multipart/form-data" {
 			r.Body.Type, fields = "formdata", &r.Body.FormData
 		}
 		for _, p := range body.Params {
@@ -245,6 +279,19 @@ func insomniaRequest(resource insomniaResource, warnings *[]string) model.Reques
 				field.Kind, field.Value = "file", t(p.FileName)
 			}
 			*fields = append(*fields, field)
+		}
+	case "application/graphql":
+		var gql struct {
+			Query     string         `json:"query"`
+			Variables jsontext.Value `json:"variables"`
+		}
+		if json.Unmarshal([]byte(body.Text), &gql) == nil {
+			r.Body = model.Body{
+				Type:    "graphql",
+				GraphQL: model.GraphQLBody{Query: t(gql.Query), Variables: t(string(gql.Variables))},
+			}
+		} else {
+			r.Body = model.Body{Type: "raw", Lang: "json", Raw: t(body.Text)}
 		}
 	default:
 		if body.FileName != "" {

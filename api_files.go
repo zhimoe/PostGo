@@ -223,7 +223,7 @@ func (a *API) SaveTextFile(ctx context.Context, defaultName, content string) (st
 	if err := a.store.CheckExportPath(path); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := store.WriteAtomic(path, []byte(content), 0o600); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -246,6 +246,9 @@ func (a *API) SaveBytesFile(ctx context.Context, defaultName, dataBase64 string)
 	if path == "" {
 		return "", nil
 	}
+	if filepath.Ext(path) == "" && filepath.Ext(defaultName) != "" {
+		path += filepath.Ext(defaultName)
+	}
 	if err := a.store.CheckExportPath(path); err != nil {
 		return "", err
 	}
@@ -253,7 +256,7 @@ func (a *API) SaveBytesFile(ctx context.Context, defaultName, dataBase64 string)
 	if err != nil {
 		return "", errors.New("响应数据无效")
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := store.WriteAtomic(path, data, 0o600); err != nil {
 		return "", err
 	}
 	return path, nil

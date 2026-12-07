@@ -112,3 +112,56 @@ func FuzzInheritedAuthSnapshot(f *testing.F) {
 		}
 	})
 }
+
+func FuzzRedactAllBodyAndResponseShapes(f *testing.F) {
+	f.Add("secret-val-123")
+	f.Add("tok_999")
+	f.Fuzz(func(t *testing.T, secret string) {
+		if len(secret) < 4 || strings.ContainsAny(secret, "{}\r\n&<>\"' ") {
+			return
+		}
+		// 1. curl-data text part
+		e1 := HistoryEntry{
+			Request: Request{
+				Body: Body{Type: "curl-data", Data: []DataPart{{Text: "password=" + secret + "&ok=1"}}},
+			},
+		}
+		RedactHistory(&e1)
+		if strings.Contains(e1.Request.Body.Data[0].Text, secret) || !e1.Redacted {
+			t.Fatalf("curl-data leaked secret or Redacted=false: %+v", e1)
+		}
+		// 2. GraphQL query inline credential
+		e2 := HistoryEntry{
+			Request: Request{
+				Body: Body{Type: "graphql", GraphQL: GraphQLBody{Query: `mutation { login(password: "` + secret + `") }`}},
+			},
+		}
+		RedactHistory(&e2)
+		if strings.Contains(e2.Request.Body.GraphQL.Query, secret) || !e2.Redacted {
+			t.Fatalf("GraphQL.Query leaked secret: %+v", e2)
+		}
+		// 3. Unlabelled XML & comma-delimited text in response -> sets entry.Redacted
+		e3 := HistoryEntry{
+			Response: &Response{ContentType: "text/plain", Body: "<auth><password>" + secret + "</password></auth>"},
+		}
+		RedactHistory(&e3)
+		if strings.Contains(e3.Response.Body, secret) || !e3.Redacted {
+			t.Fatalf("unlabelled XML response leaked secret or Redacted=false: %+v", e3)
+		}
+		e4 := HistoryEntry{
+			Response: &Response{ContentType: "text/plain", Body: "user=alice,password=" + secret},
+		}
+		RedactHistory(&e4)
+		if strings.Contains(e4.Response.Body, secret) || !e4.Redacted {
+			t.Fatalf("comma-delimited response leaked secret: %+v", e4)
+		}
+		// 4. Case-insensitive bearer template preserved
+		e5 := HistoryEntry{
+			Request: Request{Headers: []KV{{Key: "Authorization", Value: "bearer {{tok}}", Enabled: true}}},
+		}
+		RedactHistory(&e5)
+		if e5.Request.Headers[0].Value != "bearer {{tok}}" {
+			t.Fatalf("lowercase bearer template was stripped: %q", e5.Request.Headers[0].Value)
+		}
+	})
+}

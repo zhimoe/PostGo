@@ -19,7 +19,7 @@ func TestOpenSeedsAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws := st.Snapshot()
+	ws := st.Configuration()
 	if len(ws.Collections) != 1 || len(ws.Environments) != 1 || ws.ActiveEnvironment != "env_demo" {
 		t.Fatalf("seed: %+v", ws)
 	}
@@ -45,7 +45,7 @@ func TestOpenSeedsAndPersists(t *testing.T) {
 	if err := st.AddRecentHTTP(filepath.Join(dir, examplesDir, demoHTTP)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveSession([]byte(`{"active":"x"}`)); err != nil {
+	if err := st.UpdateSession(SessionDelta{Layout: `{"active":"x"}`, Order: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -57,12 +57,16 @@ func TestOpenSeedsAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { again.Close() })
-	ws = again.Snapshot()
-	if len(ws.Collections) != 2 || len(ws.History) != 1 || ws.History[0].ID != "h1" {
-		t.Fatalf("reload: %+v", ws)
+	ws = again.Configuration()
+	history, _, err := again.HistoryPage(0, ws.Settings.MaxHistory, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws.Collections) != 2 || len(history) != 1 || history[0].ID != "h1" {
+		t.Fatalf("reload: %+v history=%+v", ws, history)
 	}
 	session, err := again.LoadSession()
-	if err != nil || string(session) != `{"active":"x"}` {
+	if err != nil || string(session) != `{"active":"x","tabs":[]}` {
 		t.Fatalf("session: %q %v", session, err)
 	}
 }
@@ -84,8 +88,8 @@ func TestHistoryLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := len(st.Snapshot().History); got != 20 {
-		t.Fatalf("history: %d", got)
+	if entries, total, err := st.HistoryPage(0, 100, "", true); err != nil || len(entries) != 20 || total != 20 {
+		t.Fatalf("history: len=%d total=%d err=%v", len(entries), total, err)
 	}
 }
 
@@ -99,7 +103,7 @@ func TestCorruptWorkspaceRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	if len(st.Snapshot().Collections) == 0 {
+	if len(st.Configuration().Collections) == 0 {
 		t.Fatal("expected seed after corrupt file")
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, workspaceFile+".bad-*"))
@@ -130,7 +134,7 @@ func TestPruneRecent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	recent := st.Snapshot().RecentHTTP
+	recent := st.Configuration().RecentHTTP
 	if len(recent) != 1 || recent[0] != existing {
 		t.Fatalf("recent: %v", recent)
 	}

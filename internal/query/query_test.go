@@ -63,3 +63,30 @@ func TestBuildDisabledQueryRows(t *testing.T) {
 		t.Fatalf("URL = %q, want %q", got, want)
 	}
 }
+
+func FuzzBuildWithResolvedBaseQueryAndFragment(f *testing.F) {
+	f.Add("https://api.test/v1?x=1", "y", "2")
+	f.Add("https://api.test/v1#sec", "y", "2")
+	f.Add("https://api.test/v1?x=1#sec", "y", "a&b")
+	f.Fuzz(func(t *testing.T, resolvedBase, key, val string) {
+		if key == "" || !strings.HasPrefix(resolvedBase, "https://") {
+			return
+		}
+		got := Build("{{endpoint}}", []model.KV{{Key: key, Value: val, Enabled: true}}, func(s string) string {
+			if s == "{{endpoint}}" {
+				return resolvedBase
+			}
+			return s
+		})
+		beforeFrag, _, _ := strings.Cut(got, "#")
+		if strings.Count(beforeFrag, "?") > 1 {
+			t.Fatalf("Build produced multiple '?' in %q (base=%q)", got, resolvedBase)
+		}
+		if strings.Contains(got, "#") {
+			_, frag, _ := strings.Cut(got, "#")
+			if strings.Contains(frag, "?"+key+"=") {
+				t.Fatalf("Build placed query after fragment in %q", got)
+			}
+		}
+	})
+}

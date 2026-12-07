@@ -85,6 +85,18 @@ func Build(rawURL string, rows []model.KV, resolve func(string) string) string {
 	}
 	if resolve != nil {
 		base, fragment = resolve(base), resolve(fragment)
+		var baseQuery, baseFrag string
+		var baseHasQuery bool
+		base, baseQuery, baseFrag, baseHasQuery = split(base)
+		if baseFrag != "" && fragment == "" {
+			fragment = baseFrag
+		}
+		if baseHasQuery {
+			hasQuery = true
+			if baseQuery != "" {
+				out = append([]string{baseQuery}, out...)
+			}
+		}
 	}
 	if len(out) == 0 && !(hasQuery && raw == "") {
 		return base + fragment

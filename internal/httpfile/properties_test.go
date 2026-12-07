@@ -67,3 +67,63 @@ func FuzzExportedRequestAliases(f *testing.F) {
 		}
 	})
 }
+
+func FuzzHTTPFileBodyVarsIsolationAndFormDataRoundTrip(f *testing.F) {
+	f.Add("hello", "value")
+	f.Add("中文路径", "普通文本")
+	f.Fuzz(func(t *testing.T, fieldName, fieldVal string) {
+		if fieldName == "" || strings.ContainsAny(fieldName, "\r\n\"=;") || strings.ContainsAny(fieldVal, "\r\n") ||
+			strings.HasPrefix(strings.TrimSpace(fieldVal), "< ") {
+			return
+		}
+		// 1. @var = val inside a request body must not pollute FileVars
+		doc := "@top = ok\n\n### Req\nPOST https://example.test/body HTTP/1.1\nContent-Type: text/plain\n\n@leaked = bad\n" + fieldVal + "\n"
+		parsed := Parse(doc, "")
+		if len(parsed.Requests) != 1 || parsed.FileVars["top"] != "ok" {
+			t.Fatalf("parsed = %+v", parsed)
+		}
+		if _, leaked := parsed.FileVars["leaked"]; leaked {
+			t.Fatalf("body line polluted FileVars: %+v", parsed.FileVars)
+		}
+		if strings.Contains(parsed.Requests[0].URL, "HTTP/1.1") {
+			t.Fatalf("HTTP version was not stripped from URL: %q", parsed.Requests[0].URL)
+		}
+		// 2. Text-only formdata round-trips as formdata
+		col := model.Collection{
+			Name: "Col\nInjected",
+			Items: []model.Item{
+				{
+					Name: "Form",
+					Request: &model.Request{
+						Method: "POST",
+						URL:    "https://example.test/form",
+						Body: model.Body{
+							Type:     "formdata",
+							FormData: []model.KV{{Key: fieldName, Value: fieldVal, Kind: "text", Enabled: true}},
+						},
+					},
+				},
+				{
+					Name: "GQL",
+					Request: &model.Request{
+						Method: "POST",
+						URL:    "https://example.test/gql",
+						Body:   model.Body{Type: "graphql", GraphQL: model.GraphQLBody{Query: "{ ok }"}},
+					},
+				},
+			},
+		}
+		out := Generate(col)
+		reparsed := Parse(out, "")
+		if len(reparsed.Requests) != 2 || len(reparsed.Errors) != 0 {
+			t.Fatalf("roundtrip errors=%v requests=%d out=\n%s", reparsed.Errors, len(reparsed.Requests), out)
+		}
+		if reparsed.Requests[0].Request.Body.Type != "formdata" || len(reparsed.Requests[0].Request.Body.FormData) != 1 ||
+			reparsed.Requests[0].Request.Body.FormData[0].Value != fieldVal {
+			t.Fatalf("text-only formdata lost on round-trip: %+v", reparsed.Requests[0].Request.Body)
+		}
+		if ct := headerValue(reparsed.Requests[1].Request.Headers, "Content-Type"); ct != "application/json" {
+			t.Fatalf("GraphQL export missing Content-Type: %q", ct)
+		}
+	})
+}

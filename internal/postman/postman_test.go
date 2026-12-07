@@ -263,3 +263,45 @@ func FuzzPostmanFolderAuthorizationAndSecretVariable(f *testing.F) {
 		}
 	})
 }
+
+func FuzzPostmanSchemaVariantsAndRoundTrip(f *testing.F) {
+	f.Add("CORP", "alice@corp.local", "header docs")
+	f.Add("DOM", "bob", "中文说明")
+	f.Fuzz(func(t *testing.T, domain, user, desc string) {
+		if domain == "" || user == "" || strings.ContainsAny(domain+user+desc, "\\\"\r\n") || !utf8.ValidString(domain+user+desc) {
+			return
+		}
+		// 1. Object description on kv + string host/path in url object
+		raw := []byte(`{"info":{"name":"Variants"},"item":[{"name":"R","request":{"method":"GET","url":{"protocol":"https","host":"api.test","path":"v1/items"},"header":[{"key":"X-A","value":"1","description":{"content":"` + desc + `"}}]}}` + `]}`)
+		cols, _, _, err := Import(raw)
+		if err != nil || len(cols) != 1 || len(cols[0].Items) != 1 {
+			t.Fatalf("schema variant import failed: %v", err)
+		}
+		if cols[0].Items[0].Request.Headers[0].Description != desc {
+			t.Fatalf("object kv description = %q, want %q", cols[0].Items[0].Request.Headers[0].Description, desc)
+		}
+		// 2. Empty dump returns error
+		if _, _, _, err := Import([]byte(`{"collections":[],"environments":[]}`)); err == nil {
+			t.Fatal("empty Postman dump should return error")
+		}
+		// 3. NTLM DOMAIN\user@corp round-trips without losing domain
+		col := model.Collection{
+			Name: "NTLM",
+			Items: []model.Item{{
+				Name: "Req", Kind: "request",
+				Request: &model.Request{
+					Method: "GET", URL: "https://example.test",
+					Auth: model.Auth{Type: "ntlm", Username: domain + `\` + user, Password: "pw"},
+				},
+			}},
+		}
+		exported, err := ExportCollection(col)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reimported, _, _, err := Import(exported)
+		if err != nil || reimported[0].Items[0].Request.Auth.Username != domain+`\`+user {
+			t.Fatalf("NTLM roundtrip username = %q, want %q (err=%v)", reimported[0].Items[0].Request.Auth.Username, domain+`\`+user, err)
+		}
+	})
+}

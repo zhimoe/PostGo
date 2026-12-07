@@ -124,11 +124,12 @@ func Parse(input string) (model.Request, []string, error) {
 	}
 	// Authorization header imported from a copied cURL is shown in the Auth
 	// tab when it is a simple scheme.
-	if bearer, ok := strings.CutPrefix(headerValue(req.Headers, "Authorization"), "Bearer "); ok {
-		req.Auth = model.Auth{Type: "bearer", Token: strings.TrimSpace(bearer)}
+	authHeader := headerValue(req.Headers, "Authorization")
+	if len(authHeader) >= len("bearer ") && strings.EqualFold(authHeader[:len("bearer ")], "bearer ") {
+		req.Auth = model.Auth{Type: "bearer", Token: strings.TrimSpace(authHeader[len("bearer "):])}
 		req.Headers = removeHeader(req.Headers, "Authorization")
-	} else if basic, ok := strings.CutPrefix(headerValue(req.Headers, "Authorization"), "Basic "); ok && !p.hasBasic {
-		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(basic)); err == nil {
+	} else if len(authHeader) >= len("basic ") && strings.EqualFold(authHeader[:len("basic ")], "basic ") && !p.hasBasic {
+		if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(authHeader[len("basic "):])); err == nil {
 			user, pass, found := strings.Cut(string(decoded), ":")
 			if found {
 				req.Auth = model.Auth{Type: "basic", Username: user, Password: pass}
@@ -144,12 +145,17 @@ func (p *parsed) warn(format string, args ...any) {
 }
 
 func (p *parsed) args(args []string) error {
+	endOfOptions := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "" {
 			continue
 		}
-		if strings.HasPrefix(arg, "--") {
+		if !endOfOptions && arg == "--" {
+			endOfOptions = true
+			continue
+		}
+		if !endOfOptions && strings.HasPrefix(arg, "--") {
 			name, inline, hasInline := strings.Cut(arg, "=")
 			value := func() (string, bool) {
 				if hasInline {
@@ -285,11 +291,11 @@ func (p *parsed) args(args []string) error {
 			}
 			continue
 		}
-		if strings.HasPrefix(arg, "-") && arg != "-" {
+		if !endOfOptions && strings.HasPrefix(arg, "-") && arg != "-" {
 			short := arg[1:]
 			for j := 0; j < len(short); j++ {
 				c := short[j]
-				needValue := strings.ContainsRune("XHdFuAebTowmxcCTU", rune(c))
+				needValue := strings.ContainsRune("XHdFuAebTowmxcCU", rune(c))
 				if !needValue {
 					p.shortFlag(c)
 					continue
@@ -505,11 +511,20 @@ func (p *parsed) body(rawURL string) model.Body {
 		}
 		body.Type = "raw"
 		body.Raw = data
-		if p.jsonBody || strings.Contains(contentType, "json") || json.Valid([]byte(data)) {
+		switch {
+		case p.jsonBody || strings.Contains(contentType, "json"):
 			body.Lang = "json"
-		} else {
+		case strings.Contains(contentType, "xml"):
+			body.Lang = "xml"
+		case strings.Contains(contentType, "html"):
+			body.Lang = "html"
+		case strings.Contains(contentType, "javascript"):
+			body.Lang = "javascript"
+		case contentType == "" && json.Valid([]byte(data)):
+			body.Lang = "json"
+		default:
 			body.Lang = "text"
-			if contentType == "" && headerValue(p.headers, "Content-Type") == "" {
+			if contentType == "" {
 				p.headers = append(p.headers, model.KV{
 					ID: idgen.New("h_"), Key: "Content-Type",
 					Value: "application/x-www-form-urlencoded", Enabled: true,
@@ -574,8 +589,8 @@ func requestName(method, rawURL string) string {
 			name = u.Host + name
 		}
 	}
-	if len(name) > 80 {
-		name = name[:80]
+	if runes := []rune(name); len(runes) > 80 {
+		name = string(runes[:80])
 	}
 	return method + " " + name
 }

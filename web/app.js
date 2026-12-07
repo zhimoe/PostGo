@@ -84,13 +84,7 @@ const actions = {
   editCollection: (collection) => openCollectionEditor(collection, actions),
   runCollection(collectionID, folder) {
     const collection = findCollection(collectionID);
-    if (collection) openCollectionRunner(collection, folder?.id, state.activeEnvironment, async (...args) => {
-      try {
-        return await sendWithApproval(...args);
-      } finally {
-        refreshHistory();
-      }
-    });
+    if (collection) openCollectionRunner(collection, folder?.id, state.activeEnvironment, sendWithApproval, refreshHistory);
   },
   deleteCollection,
   exportPostman,
@@ -510,7 +504,11 @@ function renderStatusbar() {
     left.append(el("span", { class: "muted" }, "就绪"));
   }
   const right = el("div", { class: "statusbar-right" },
-    sessionWarning ? el("span", { class: "status-session-error", role: "status" }, "草稿未保存") : null,
+    sessionWarning ? el("span", {
+      class: "status-session-error",
+      role: "status",
+      title: "会话草稿保存失败（可能超过 16 MiB 上限），请精简标签页后重试",
+    }, "草稿未保存") : null,
     el("button", {
       class: "status-button",
       title: "打开数据目录",
@@ -542,7 +540,7 @@ function renderWelcome(root) {
     }
     wrap.append(box);
   }
-  wrap.append(el("p", { class: "welcome-hint muted" }, "提示：集合、环境、历史都保存在本机；支持 cURL 与 Postman v2.1 导入导出。"));
+  wrap.append(el("p", { class: "welcome-hint muted" }, "提示：集合、环境、历史都保存在本机；支持 cURL、Postman、OpenAPI、HAR 与 Insomnia 导入。"));
   root.append(wrap);
 }
 
@@ -581,7 +579,10 @@ function receiveStream(update) {
     target.responseTab = "body";
     target.responseView = "raw";
   }
-  if (update.chunk && target.response) target.response.body += update.chunk;
+  if (update.chunk && target.response) {
+    target.response.body += update.chunk;
+    target.response.size = (target.response.size || 0) + new TextEncoder().encode(update.chunk).length;
+  }
   if (!target.streamRender) target.streamRender = setTimeout(() => {
     target.streamRender = null;
     if (tab.running) tab.refreshHTTP?.();
@@ -599,7 +600,7 @@ async function sendRequest(tab, method = "Send") {
   tab.sending = true;
   tab.abort = controller;
   tab.error = "";
-  tab.response = null;
+  if (method !== "DownloadResponse") tab.response = null;
   tab.streamId = method === "Send" ? uid("stream") : "";
   tab.refresh?.();
   try {
@@ -795,6 +796,7 @@ async function openHTTPDialog() {
       }))) return;
       existing.http.content = file.content;
       existing.http.parsed = file;
+      existing.http.diskRevision = file.diskRevision || "";
       existing.dirty = false;
       setActiveTab(existing.id);
       renderMain();
@@ -1169,10 +1171,6 @@ async function setActiveEnvironment(id) {
   } catch (err) {
     toast(err.message || "切换失败", "error");
   }
-}
-
-async function newEnvironment() {
-  openEnvironmentEditor(null, actions);
 }
 
 async function deleteEnvironment(env) {

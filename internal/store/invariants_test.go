@@ -159,9 +159,13 @@ func TestEncryptedBackupRestoresAcrossWorkspaceKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workspace := dst.Snapshot()
-	if len(workspace.History) != 2 || workspace.History[0].ID != "latest" || workspace.Globals[0].Value != secret {
-		t.Fatalf("restored workspace = %+v", workspace)
+	workspace := dst.Configuration()
+	history, _, err := dst.HistoryPage(0, workspace.Settings.MaxHistory, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || history[0].ID != "latest" || workspace.Globals[0].Value != secret {
+		t.Fatalf("restored workspace = %+v history = %+v", workspace, history)
 	}
 	sourceSession, _ := src.LoadSession()
 	if session, err := dst.LoadSession(); err != nil || !bytes.Equal(sourceSession, session) {
@@ -404,5 +408,119 @@ func TestHistorySearchIncludesUnindexedLongEntry(t *testing.T) {
 				t.Fatal("search changed newest-first order")
 			}
 		}
+	}
+}
+
+func FuzzCheckExportPathRejectsWorkspaceFiles(f *testing.F) {
+	f.Add("postgo.db", true)
+	f.Add("key-salt", true)
+	f.Add("postgo.log.1", true)
+	f.Add("POSTGO.DB", false)
+	f.Add("export.json", false)
+	f.Fuzz(func(t *testing.T, name string, dangling bool) {
+		if name == "" || strings.ContainsAny(name, "/\\\x00") || name == "." || name == ".." {
+			return
+		}
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		reserved := []string{databaseFile, workspaceFile, sessionFile, "key-id", passphraseSaltFile, "postgo.log", "postgo.log.1"}
+		isReserved := slices.ContainsFunc(reserved, func(r string) bool { return strings.EqualFold(r, name) })
+		direct := filepath.Join(dir, name)
+		if err := st.CheckExportPath(direct); (err != nil) != isReserved {
+			t.Fatalf("CheckExportPath(%q) err=%v, wantReserved=%v", name, err, isReserved)
+		}
+		if dangling {
+			outside := t.TempDir()
+			link := filepath.Join(outside, "link.out")
+			if err := os.Symlink(direct, link); err == nil {
+				if err := st.CheckExportPath(link); (err != nil) != isReserved {
+					t.Fatalf("dangling symlink to %q err=%v, wantReserved=%v", name, err, isReserved)
+				}
+			}
+		}
+	})
+}
+
+func FuzzUpdateMetaPreservesEntities(f *testing.F) {
+	f.Add("dark", 50, "https://proxy.example:8080")
+	f.Add("light", 200, "")
+	f.Fuzz(func(t *testing.T, theme string, maxHistory int, proxy string) {
+		dir := t.TempDir()
+		st, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		st, err = Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeCols := st.Collections()
+		beforeEnvs := st.EnvironmentData().Environments
+		if err := st.UpdateMeta(func(w *model.Workspace) error {
+			w.Settings.Theme = theme
+			w.Settings.MaxHistory = maxHistory
+			w.Settings.ProxyURL = proxy
+			w.Globals = []model.KV{{ID: "g1", Key: "k", Value: proxy, Enabled: true}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(st.Collections(), beforeCols) || !reflect.DeepEqual(st.EnvironmentData().Environments, beforeEnvs) {
+			t.Fatal("UpdateMeta mutated collections or environments")
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reopened.Close()
+		if !reflect.DeepEqual(reopened.Collections(), beforeCols) || !reflect.DeepEqual(reopened.EnvironmentData().Environments, beforeEnvs) {
+			t.Fatal("reopened entities diverged after UpdateMeta")
+		}
+		if reopened.Settings().ProxyURL != proxy {
+			t.Fatalf("reopened proxy = %q, want %q", reopened.Settings().ProxyURL, proxy)
+		}
+	})
+}
+
+func TestRestoreBackupClampsBoundsAndRejectsOversizedSession(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	before := st.Configuration()
+	oversized := workspaceBackup{
+		Workspace: model.Workspace{Version: 1},
+		Session:   bytes.Repeat([]byte("a"), maxSessionSize+1),
+	}
+	if err := st.restoreBackup(oversized); err == nil {
+		t.Fatal("expected oversized session in backup to fail")
+	}
+	if !reflect.DeepEqual(st.Configuration(), before) {
+		t.Fatal("failed restore altered configuration")
+	}
+	unclamped := workspaceBackup{
+		Workspace: model.Workspace{
+			Version:    1,
+			Settings:   model.Settings{TimeoutSec: 99999, MaxHistory: 99999, Theme: "invalid"},
+			RecentHTTP: []string{filepath.Join(t.TempDir(), "missing.http")},
+		},
+	}
+	if err := st.restoreBackup(unclamped); err != nil {
+		t.Fatal(err)
+	}
+	got := st.Configuration()
+	if got.Settings.TimeoutSec != 3600 || got.Settings.MaxHistory != 2000 || got.Settings.Theme != "system" || len(got.RecentHTTP) != 0 {
+		t.Fatalf("unclamped restore = %+v", got.Settings)
 	}
 }

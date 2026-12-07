@@ -88,16 +88,3 @@ func TestFromKVsSkipsDisabled(t *testing.T) {
 		t.Fatalf("m: %v", m)
 	}
 }
-
-func TestResolveKVsKeepsFiles(t *testing.T) {
-	rows := ResolveKVs([]model.KV{
-		{Key: "X-{{k}}", Value: "{{v}}", Enabled: true},
-		{Key: "X-File", Value: "{{v}}", Enabled: true, Kind: "file"},
-	}, Scope{Env: map[string]string{"k": "A", "v": "42"}})
-	if rows[0].Key != "X-A" || rows[0].Value != "42" {
-		t.Fatalf("row: %+v", rows[0])
-	}
-	if rows[1].Value != "{{v}}" {
-		t.Fatalf("file row resolved: %+v", rows[1])
-	}
-}

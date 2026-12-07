@@ -39,7 +39,8 @@ export async function executeCollection(plan, options) {
         row.durationMs = response.durationMs;
       } catch (err) {
         if (signal.aborted) throw signal.reason;
-        row.error = err?.name === "AbortError" ? "已取消附件发送" : "请求失败，详情见历史";
+        row.error = err?.name === "AbortError" ? "已取消附件发送" :
+          (entry.request.settings?.noLog ? "请求失败" : "请求失败，详情见历史");
       }
       record(row);
       sent++;
@@ -47,7 +48,7 @@ export async function executeCollection(plan, options) {
   }
 }
 
-export function openCollectionRunner(collection, folderID, environmentID, send) {
+export function openCollectionRunner(collection, folderID, environmentID, send, onDone) {
   const folder = folderID ? findItem(collection.items, folderID) : null;
   if (folderID && !folder) {
     toast("文件夹不存在", "error");
@@ -66,7 +67,8 @@ export function openCollectionRunner(collection, folderID, environmentID, send) 
   let controller;
   const exportButton = button("导出结果…", async () => {
     try {
-      await call("SaveTextFile", "run-results.json", JSON.stringify(results, null, 2));
+      const saved = await call("SaveTextFile", "run-results.json", JSON.stringify(results, null, 2));
+      if (saved) toast("已导出运行结果", "success");
     } catch (err) {
       toast(err.message || "无法导出运行结果", "error");
     }
@@ -109,6 +111,7 @@ export function openCollectionRunner(collection, folderID, environmentID, send) 
       status.textContent = signal.aborted ? `已停止，完成 ${results.length} / ${total}` : err.message;
     } finally {
       if (runId) await call("EndRun", runId).catch(() => {});
+      onDone?.();
       controller = null;
       runButton.disabled = false;
       stopButton.disabled = true;

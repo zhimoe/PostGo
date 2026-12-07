@@ -23,6 +23,8 @@ func (a *API) ExtractResponseVariable(body, pointer, environmentID, key string) 
 	if err != nil {
 		return err
 	}
+	a.workspaceMu.RLock()
+	defer a.workspaceMu.RUnlock()
 	return a.store.EditEnvironment(environmentID, func(env *model.Environment) {
 		// Variable lookup uses the last enabled row for a name.
 		for index, variable := range slices.Backward(env.Variables) {

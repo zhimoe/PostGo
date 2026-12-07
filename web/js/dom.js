@@ -180,13 +180,12 @@ export function modal({ title, subtitle, body, actions = [], width = "560px", on
     if (action.id) btn.id = action.id;
     footer.append(btn);
   }
-  if (actions.length) dialog.querySelector(".modal-body").after(footer);
   overlay.append(dialog);
   document.getElementById("modal-root").append(overlay);
   requestAnimationFrame(() => overlay.classList.add("show"));
 
   function onKey(event) {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && overlay === overlay.parentElement?.lastElementChild) {
       event.preventDefault();
       close();
     }
@@ -470,7 +469,7 @@ export function prettyXML(text) {
   }
 }
 
-export function splitURL(url) {
+function splitURL(url) {
   const hashIndex = url.indexOf("#");
   const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
   const withoutHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
@@ -482,7 +481,7 @@ export function splitURL(url) {
   };
 }
 
-export function decodePart(value) {
+function decodePart(value) {
   try {
     return decodeURIComponent(value.replaceAll("+", " "));
   } catch {
@@ -490,7 +489,7 @@ export function decodePart(value) {
   }
 }
 
-export function encodePart(value) {
+function encodePart(value) {
   return String(value)
     .split(/(\{\{[^{}]+\}\})/g)
     .map((part, index) => (index % 2 ? part : encodeURIComponent(part)))

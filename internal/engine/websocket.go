@@ -8,7 +8,24 @@ import (
 
 // WebSocketClient applies workspace settings to native WebSocket handshakes.
 func WebSocketClient(settings func() model.Settings) *http.Client {
-	return &http.Client{Transport: socketTransport{settings: settings}}
+	return &http.Client{
+		Transport: socketTransport{settings: settings},
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return http.ErrUseLastResponse
+			}
+			if len(via) > 0 && !sameOrigin(r.URL, via[0].URL) {
+				for name := range r.Header {
+					if model.IsSensitiveName(name) {
+						r.Header.Del(name)
+					}
+				}
+				r.URL.User = nil
+				r.Header.Del("Referer")
+			}
+			return nil
+		},
+	}
 }
 
 type socketTransport struct {

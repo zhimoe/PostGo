@@ -19,7 +19,7 @@ const hook = registerHooks({
 const { runHTTPAll, saveHTTP, restoreSession } = await import(appURL);
 hook.deregister();
 const { state, displayVariable } = await import("../web/js/state.js");
-const { prettyJSON } = await import("../web/js/dom.js");
+const { prettyJSON, buildURL, parseQuery } = await import("../web/js/dom.js");
 const { syncParams } = await import("../web/js/requestview.js");
 const { captureSession, sessionDelta } = await import("../web/js/session.js");
 const { collectRequests, executeCollection } = await import("../web/js/runner.js");
@@ -208,4 +208,77 @@ test("session refreshes saved files from disk and retains dirty drafts", async (
   assert.equal(state.tabs[0].http.content, "updated on disk");
   assert.equal(state.tabs[1].http.content, "latest draft");
   assert.equal(state.tabs[1].http.diskRevision, "old");
+});
+
+test("buildURL and parseQuery round-trip templates, hashes, and repeated keys", () => {
+  for (const hash of ["", "#sec", "#a?b=1"]) {
+    const rows = [
+      { key: "k", value: "{{var}}", enabled: true },
+      { key: "k", value: "a b+c", enabled: true },
+      { key: "off", value: "ignored", enabled: false },
+    ];
+    const url = buildURL("https://example.test/p" + hash, rows);
+    assert.ok(url.endsWith(hash));
+    assert.ok(url.includes("k={{var}}"));
+    const parsed = parseQuery(url);
+    assert.equal(parsed.length, 2);
+    assert.deepEqual(parsed.map((p) => [p.key, p.value]), [["k", "{{var}}"], ["k", "a b+c"]]);
+  }
+});
+
+test("sessionDelta emits deletion when tab order shrinks with empty changed map", () => {
+  const s1 = captureSession({
+    tabs: [
+      { id: "t1", kind: "request", request: { url: "https://a.test" } },
+      { id: "t2", kind: "request", request: { url: "https://b.test" } },
+    ],
+    activeTabId: "t1",
+    ui: { sidebarWidth: 300 },
+  });
+  const s2 = captureSession({
+    tabs: [{ id: "t1", kind: "request", request: { url: "https://a.test" } }],
+    activeTabId: "t1",
+    ui: { sidebarWidth: 300 },
+  }, s1);
+  const delta = sessionDelta(s2, s1);
+  assert.ok(delta !== null);
+  assert.deepEqual(delta.order, ["t1"]);
+  assert.deepEqual(Object.keys(delta.changed), []);
+});
+
+test("executeCollection handles non-abort errors, noLog wording, and interval abort", async () => {
+  const controller = new AbortController();
+  const recorded = [];
+  const plan = [
+    { id: "1", name: "NoLog", request: { method: "GET", settings: { noLog: true } } },
+    { id: "2", name: "AttachCancel", request: { method: "POST", settings: {} } },
+    { id: "3", name: "NeverReached", request: { method: "GET", settings: {} } },
+  ];
+  await assert.rejects(executeCollection(plan, {
+    iterations: 1,
+    interval: 200,
+    signal: controller.signal,
+    send: async (entry) => {
+      if (entry.id === "1") throw new Error("network boom");
+      if (entry.id === "2") {
+        setTimeout(() => controller.abort(new Error("stopped")), 10);
+        const e = new Error("cancelled");
+        e.name = "AbortError";
+        throw e;
+      }
+      return { status: 200, durationMs: 1 };
+    },
+    record: (row) => recorded.push(row),
+  }));
+  assert.equal(recorded.length, 2);
+  assert.equal(recorded[0].error, "请求失败");
+  assert.equal(recorded[1].error, "已取消附件发送");
+});
+
+test("prettyJSON handles deep nesting, punctuation inside strings, and invalid JSON", () => {
+  const deep = "[".repeat(140) + "]".repeat(140);
+  assert.equal(prettyJSON(deep), deep);
+  assert.equal(prettyJSON("{not json"), "{not json");
+  const tricky = '{"a":"{ [ ] , : }","empty":{},"arr":[]}';
+  assert.deepEqual(JSON.parse(prettyJSON(tricky)), JSON.parse(tricky));
 });

@@ -88,10 +88,13 @@ func (t originTransport) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func tlsTransport(base *http.Transport, origin *url.URL, profiles []model.TLSProfile) (http.RoundTripper, func(), error) {
+	if origin == nil || !strings.EqualFold(origin.Scheme, "https") {
+		return base, func() {}, nil
+	}
 	for _, profile := range profiles {
 		u, err := profileOrigin(profile)
 		if err != nil {
-			return nil, nil, err
+			continue
 		}
 		if sameOrigin(u, origin) {
 			conf, err := profileTLS(profile, base.TLSClientConfig)

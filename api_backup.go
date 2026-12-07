@@ -42,8 +42,9 @@ func (a *API) RestoreWorkspaceBackup(ctx context.Context, password string) (bool
 	if err != nil {
 		return false, err
 	}
+	a.workspaceGen.Add(1)
 	a.jar.Replace(cookies)
-	a.runs.Clear()
+	a.clearRuns()
 	applyTheme(a.store.Settings().Theme)
 	return true, nil
 }

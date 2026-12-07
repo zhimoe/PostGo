@@ -94,13 +94,12 @@ func (a *Service) ExportCollectionPostman(collectionID string) (string, error) {
 
 // ExportEnvironmentPostman writes a Postman Environment document.
 func (a *Service) ExportEnvironmentPostman(environmentID string) (string, error) {
-	for _, env := range a.store.EnvironmentData().Environments {
-		if env.ID == environmentID {
-			data, err := postman.ExportEnvironment(env)
-			return string(data), err
-		}
+	env, found := a.store.Environment(environmentID)
+	if !found {
+		return "", errors.New("环境不存在")
 	}
-	return "", errors.New("环境不存在")
+	data, err := postman.ExportEnvironment(env)
+	return string(data), err
 }
 
 // ExportCollectionHTTP writes a collection as .http text.

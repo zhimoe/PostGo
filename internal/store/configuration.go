@@ -77,6 +77,17 @@ func (s *Store) Collection(id string) (model.Collection, bool) {
 	return model.Collection{}, false
 }
 
+func (s *Store) Environment(id string) (model.Environment, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, env := range s.data.Environments {
+		if env.ID == id {
+			return model.CloneEnvironment(env), true
+		}
+	}
+	return model.Environment{}, false
+}
+
 func (s *Store) EnvironmentData() model.EnvironmentData {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

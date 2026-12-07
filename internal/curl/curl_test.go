@@ -278,3 +278,47 @@ func TestGenerateCmd(t *testing.T) {
 		t.Fatalf("parse cmd: %v %+v", err, parsed)
 	}
 }
+
+func FuzzCurlFormStringAndCmdQuoting(f *testing.F) {
+	f.Add("@literal", `C:\temp\`)
+	f.Add("<not-a-file", `say "hi" \`)
+	f.Fuzz(func(t *testing.T, formVal, cmdVal string) {
+		if strings.ContainsAny(formVal+cmdVal, "\x00\r\n") {
+			return
+		}
+		// 1. formdata text starting with @ or < stays Kind="text" via --form-string
+		req := model.Request{
+			Method: "POST",
+			URL:    "https://example.test/upload",
+			Body: model.Body{
+				Type:     "formdata",
+				FormData: []model.KV{{Key: "note", Value: formVal, Kind: "text", Enabled: true}},
+			},
+		}
+		generated, err := Generate(req, GenerateOptions{Shell: "bash"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, _, err := Parse(generated)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\ncmd:\n%s", err, generated)
+		}
+		if parsed.Body.Type != "formdata" || len(parsed.Body.FormData) != 1 ||
+			parsed.Body.FormData[0].Kind != "text" || parsed.Body.FormData[0].Value != formVal {
+			t.Fatalf("formdata text corrupted: got %+v, want text %q\ncmd:\n%s", parsed.Body.FormData, formVal, generated)
+		}
+		// 2. cmd quoting with quotes and trailing backslashes parses cleanly
+		cmdReq := model.Request{
+			Method: "POST",
+			URL:    "https://example.test/cmd",
+			Body:   model.Body{Type: "raw", Lang: "text", Raw: cmdVal},
+		}
+		cmdText, err := Generate(cmdReq, GenerateOptions{Shell: "cmd"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Parse(cmdText); err != nil {
+			t.Fatalf("cmd roundtrip failed to tokenize: %v\ncmd:\n%s", err, cmdText)
+		}
+	})
+}

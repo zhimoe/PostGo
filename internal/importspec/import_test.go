@@ -184,3 +184,109 @@ func FuzzHARPreservesRequests(f *testing.F) {
 		}
 	})
 }
+
+func FuzzOpenAPIDepthAndAuth(f *testing.F) {
+	f.Add(300, "Bearer")
+	f.Add(10, "Basic")
+	f.Fuzz(func(t *testing.T, depth int, scheme string) {
+		if depth < 0 || depth > 500 {
+			return
+		}
+		if depth > maxExactJSONDepth+1 {
+			nested := strings.Repeat("[", depth) + strings.Repeat("]", depth)
+			if _, _, err := OpenAPI([]byte(nested)); err == nil {
+				t.Fatalf("expected depth %d JSON to fail", depth)
+			}
+			return
+		}
+		// Valid OpenAPI with security: [{}] (explicit anonymous) and case-insensitive scheme
+		doc := `{"openapi":"3.1.0","info":{"title":"T"},"servers":[{"url":"https://api.test"}],"components":{"securitySchemes":{"auth":{"type":"http","scheme":"` + scheme + `"}}},"paths":{"/pub":{"get":{"security":[{}],"responses":{"200":{"description":"ok"}}}},"\/priv":{"post":{"security":[{"auth":[]}],"requestBody":{"content":{"application/x-www-form-urlencoded; charset=utf-8":{"example":{"k":"v"}}}},"responses":{"200":{"description":"ok"}}}}}}`
+		col, warnings, err := OpenAPI([]byte(doc))
+		if err != nil {
+			t.Skip()
+		}
+		if len(col.Items) != 2 {
+			t.Fatalf("items = %d", len(col.Items))
+		}
+		for _, w := range warnings {
+			if strings.Contains(w, "组合鉴权") {
+				t.Fatalf("security:[{}] falsely warned: %v", warnings)
+			}
+		}
+		if strings.EqualFold(scheme, "bearer") && col.Items[0].Request.Auth.Type != "bearer" {
+			t.Fatalf("case-insensitive bearer failed: %+v", col.Items[0].Request.Auth)
+		}
+		if col.Items[0].Request.Body.Type != "urlencoded" {
+			t.Fatalf("parameterized form mime failed: %+v", col.Items[0].Request.Body)
+		}
+	})
+}
+
+func FuzzHARParamsWithTextAndInsomniaDeepMerge(f *testing.F) {
+	f.Add("fieldA", "valA")
+	f.Add("user", "alice")
+	f.Fuzz(func(t *testing.T, key, val string) {
+		if key == "" || strings.ContainsAny(key+val, "\"\\\r\n") {
+			return
+		}
+		harDoc := map[string]any{
+			"log": map[string]any{
+				"entries": []any{
+					map[string]any{
+						"request": map[string]any{
+							"method":  "POST",
+							"url":     "https://api.test/form",
+							"headers": []any{map[string]string{"name": "Content-Type", "value": "multipart/form-data; boundary=old"}},
+							"postData": map[string]any{
+								"mimeType": "multipart/form-data; boundary=old",
+								"text":     "--old\r\n...",
+								"params":   []any{map[string]string{"name": key, "value": val}},
+							},
+						},
+					},
+				},
+			},
+		}
+		raw, _ := json.Marshal(harDoc)
+		col, _, err := HAR(raw)
+		if err != nil || len(col.Items) != 1 {
+			t.Fatalf("HAR failed: %v", err)
+		}
+		req := col.Items[0].Request
+		if req.Body.Type != "formdata" || len(req.Body.FormData) != 1 || req.Body.FormData[0].Value != val {
+			t.Fatalf("HAR params ignored when text present: %+v", req.Body)
+		}
+		for _, h := range req.Headers {
+			if strings.EqualFold(h.Key, "Content-Type") && h.Enabled {
+				t.Fatalf("stale multipart Content-Type was not disabled: %+v", h)
+			}
+		}
+		// Insomnia deep-merge nested env objects
+		insomniaDoc := map[string]any{
+			"_type": "export",
+			"resources": []any{
+				map[string]any{"_id": "wrk_1", "_type": "workspace", "name": "W"},
+				map[string]any{"_id": "env_base", "_type": "environment", "parentId": "wrk_1", "name": "Base", "data": map[string]any{"target": map[string]any{"url": "https://a.test", "token": "old"}}},
+				map[string]any{"_id": "env_sub", "_type": "environment", "parentId": "env_base", "name": "Sub", "data": map[string]any{"target": map[string]any{"token": val}}},
+			},
+		}
+		insRaw, _ := json.Marshal(insomniaDoc)
+		_, envs, _, err := Insomnia(insRaw)
+		if err != nil || len(envs) < 2 {
+			t.Fatalf("Insomnia failed: %v", err)
+		}
+		sub := envs[1]
+		var foundURL, foundToken bool
+		for _, kv := range sub.Variables {
+			if kv.Key == "target.url" && kv.Value == "https://a.test" {
+				foundURL = true
+			}
+			if kv.Key == "target.token" && kv.Value == val {
+				foundToken = true
+			}
+		}
+		if !foundURL || !foundToken {
+			t.Fatalf("Insomnia sub-environment lost inherited nested key: %+v", sub.Variables)
+		}
+	})
+}

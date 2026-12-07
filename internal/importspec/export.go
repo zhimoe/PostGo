@@ -102,7 +102,7 @@ func ExportOpenAPI(collection model.Collection) (OpenAPIExport, error) {
 	}
 	walk(collection.Items, "")
 	if len(paths) == 0 {
-		return OpenAPIExport{}, errors.New("集合中没有可导出的 OpenAPI 操作")
+		return OpenAPIExport{Warnings: warnings}, errors.New("集合中没有可导出的 OpenAPI 操作")
 	}
 	info := object{"title": cmp.Or(collection.Name, "PostGo collection"), "version": "1.0.0"}
 	if collection.Description != "" {
@@ -124,7 +124,8 @@ func exportRoute(raw string) (string, object, error) {
 	}
 	raw = postgoTemplate.ReplaceAllString(raw, "{$1}")
 	var base, path string
-	if scheme, rest, absolute := strings.Cut(raw, "://"); absolute {
+	if scheme, rest, absolute := strings.Cut(raw, "://"); absolute && !strings.Contains(scheme, "/") {
+		scheme = strings.ToLower(scheme)
 		if scheme != "https" && scheme != "http" {
 			return "", nil, errors.New("不支持的 URL 协议")
 		}
@@ -271,15 +272,24 @@ func exportBody(request model.Request, auth model.Auth) object {
 	content := object{}
 	switch request.Body.Type {
 	case "raw":
-		media = "text/plain"
+		media = ""
 		for _, header := range request.Headers {
 			if header.Enabled && strings.EqualFold(header.Key, "Content-Type") {
-				media = header.Value
+				media = strings.TrimSpace(header.Value)
 				break
 			}
 		}
-		if request.Body.Lang == "json" && media == "text/plain" {
-			media = "application/json"
+		if media == "" {
+			switch request.Body.Lang {
+			case "json":
+				media = "application/json"
+			case "xml":
+				media = "application/xml"
+			case "html":
+				media = "text/html"
+			default:
+				media = "text/plain"
+			}
 		}
 		if language(media) == "json" {
 			entry := model.HistoryEntry{Request: request}

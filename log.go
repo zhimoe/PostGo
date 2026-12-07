@@ -55,7 +55,7 @@ func (out *appLog) Write(entry []byte) (int, error) {
 			return 0, err
 		}
 	}
-	if out.size+int64(len(entry)) > maxAppLogSize {
+	if out.size > 0 && out.size+int64(len(entry)) > maxAppLogSize {
 		_ = out.file.Close()
 		out.file = nil
 		_ = os.Remove(out.path + ".1")

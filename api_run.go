@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"postgo/internal/engine"
@@ -29,18 +30,48 @@ type attachmentCache struct {
 	size  int
 }
 
+const maxActiveRuns = 64
+
+type runEntry struct {
+	scope   runScope
+	created time.Time
+}
+
 // BeginRun captures settings and variable values for a series of requests.
 func (a *API) BeginRun(options model.SendOptions) string {
 	scope := a.captureScope(options)
 	scope.attachments = &attachmentCache{paths: make(map[[2]string]string)}
 	id := idgen.New("run_")
-	a.runs.Store(id, scope)
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	if a.runs == nil {
+		a.runs = make(map[string]runEntry)
+	}
+	for len(a.runs) >= maxActiveRuns {
+		var oldestID string
+		var oldestTime time.Time
+		for k, v := range a.runs {
+			if oldestID == "" || v.created.Before(oldestTime) {
+				oldestID, oldestTime = k, v.created
+			}
+		}
+		delete(a.runs, oldestID)
+	}
+	a.runs[id] = runEntry{scope: scope, created: time.Now()}
 	return id
 }
 
 // EndRun releases the scope once a run completes or is cancelled.
 func (a *API) EndRun(id string) {
-	a.runs.Delete(id)
+	a.runsMu.Lock()
+	delete(a.runs, id)
+	a.runsMu.Unlock()
+}
+
+func (a *API) clearRuns() {
+	a.runsMu.Lock()
+	clear(a.runs)
+	a.runsMu.Unlock()
 }
 
 func (a *API) captureScope(options model.SendOptions) runScope {
@@ -65,11 +96,13 @@ func (a *API) resolveRun(options model.SendOptions) (runScope, error) {
 	if options.RunID == "" {
 		return a.captureScope(options), nil
 	}
-	scope, exists := a.runs.Load(options.RunID)
+	a.runsMu.Lock()
+	entry, exists := a.runs[options.RunID]
+	a.runsMu.Unlock()
 	if !exists {
 		return runScope{}, errors.New("请求运行上下文已失效")
 	}
-	return scope.(runScope), nil
+	return entry.scope, nil
 }
 
 // AttachmentPaths returns the resolved local paths without opening any files.
@@ -172,7 +205,7 @@ var sessionClosing = mygo.NewEvent[string]("sessionClosing")
 
 // SessionReady enables the close handshake after the page registers its listener.
 func (a *API) SessionReady() {
-	a.runs.Clear()
+	a.clearRuns()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sessionReady = true

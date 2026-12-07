@@ -28,9 +28,6 @@ func (t awsTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	signed := request.Clone(request.Context())
 	if err := awsSign(signed, t.auth, time.Now()); err != nil {
-		if signed.Body != nil {
-			signed.Body.Close()
-		}
 		return nil, err
 	}
 	return t.transport.RoundTrip(signed)
