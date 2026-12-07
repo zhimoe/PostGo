@@ -78,21 +78,10 @@ func main() {
 	}))
 	mygo.BindAs("API", api)
 
+	mygo.App.SetOpenFileExtensions("http", "rest")
 	mygo.App.OnOpenFile(func(path string) {
 		api.openPath(absFrom(path, ""))
 	})
-	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		for _, arg := range args {
-			if isHTTPPath(arg) {
-				api.openPath(absFrom(arg, workingDir))
-			}
-		}
-	})
-	for _, arg := range os.Args[1:] {
-		if isHTTPPath(arg) {
-			api.openPath(absFrom(arg, ""))
-		}
-	}
 
 	web, err := fs.Sub(assets, "web")
 	if err != nil {
