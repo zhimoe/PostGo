@@ -1,0 +1,5 @@
+/build/
+/dist/
+/.mygo/
+.DS_Store
+*.log

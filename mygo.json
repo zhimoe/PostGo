@@ -1,0 +1,22 @@
+{
+  "name": "PostGo",
+  "slug": "postgo",
+  "identifier": "dev.zhimoe.postgo",
+  "version": "0.1.0",
+  "icon": "resources/icon.png",
+  "out": "build",
+  "fileAssociations": [
+    {
+      "ext": ["http", "rest"],
+      "name": "HTTP Request File",
+      "mimeType": "application/x-http-request"
+    }
+  ],
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
+  "linux": {
+    "comment": "A Postman-like API client",
+    "categories": ["Development"]
+  }
+}
