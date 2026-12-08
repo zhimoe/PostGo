@@ -21,7 +21,6 @@ export function renderHTTPView(root, tab, actions) {
   }, { icon: tab.running ? "stop" : "play", variant: "primary", iconSize: 14 });
   actionsBox.append(
     saveBtn,
-    iconButton("save", "另存为", () => actions.saveHTTPAs(tab)),
     runBtn,
     iconButton("import", "导入到集合", () => actions.importHTTPToCollection(tab)),
     iconButton("more", "更多", (event) => {

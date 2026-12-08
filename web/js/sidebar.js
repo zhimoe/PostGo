@@ -439,11 +439,11 @@ function renderHistory(content, actions) {
 function renderEnvironments(content, actions) {
   content.append(sectionHeader("环境", [
     iconButton("plus", "新建环境", actions.newEnvironment),
-    iconButton("key", "全局变量", actions.editGlobals),
+    iconButton("variables", "全局变量", actions.editGlobals),
   ]));
   if (state.globals.length) {
     content.append(el("div", { class: "env-globals", onClick: actions.editGlobals },
-      icon("key", 15),
+      icon("variables", 15),
       el("div", { class: "env-main" },
         el("div", { class: "env-name" }, "全局变量"),
         el("div", { class: "env-count" }, `${state.globals.length} 个变量`),

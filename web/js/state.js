@@ -13,7 +13,7 @@ export const state = {
   historyTotal: 0,
   historyMatchTotal: 0,
   recentHTTP: [],
-  settings: { timeoutSec: 30, followRedirects: true, verifyTLS: true, proxyUrl: "", theme: "system", maxHistory: 200 },
+  settings: { timeoutSec: 30, followRedirects: true, verifyTLS: true, proxyUrl: "", theme: "system", codeFont: "", maxHistory: 200 },
   tabs: [],
   activeTabId: null,
   ui: {

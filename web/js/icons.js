@@ -29,6 +29,8 @@ const icons = {
   send: ["M22 2L11 13", "M22 2l-7 20-4-9-9-4z"],
   file: ["M6 3h9l4 4v14H6z", "M14 3v5h5"],
   key: ["M15 7a4 4 0 1 1-3.4 6L9 15.6 7 17.6 3 13.6l2-2 2 2 2.6-2.6A4 4 0 0 1 15 7z"],
+  variables: ["M8 21s-4-3-4-9 4-9 4-9", "M16 3s4 3 4 9-4 9-4 9", "M15 9l-6 6", "M9 9l6 6"],
+  contrast: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", { d: "M12 3a9 9 0 0 1 0 18z", fill: "currentColor", stroke: false }],
   info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M12 16v-5", "M12 8h.01"],
   warning: ["M10.3 3.7L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0z", "M12 9v4", "M12 17h.01"],
   refresh: ["M21 12a9 9 0 1 1-2.6-6.4", "M21 3v6h-6"],
@@ -50,9 +52,15 @@ export function icon(name, size = 16) {
   svg.setAttribute("aria-hidden", "true");
   svg.classList.add("icon");
   const paths = icons[name] || icons.file;
-  for (const d of paths) {
+  for (const spec of paths) {
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", d);
+    if (typeof spec === "string") {
+      path.setAttribute("d", spec);
+    } else {
+      path.setAttribute("d", spec.d);
+      if (spec.fill) path.setAttribute("fill", spec.fill);
+      if (spec.stroke === false) path.setAttribute("stroke", "none");
+    }
     svg.append(path);
   }
   return svg;

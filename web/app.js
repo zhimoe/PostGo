@@ -16,7 +16,7 @@ import {
   openSettings, openEnvironmentEditor, openGlobals, openCollectionEditor,
   chooseTarget, openCurlImport, openCurlExport, openAPIImport, openHelp,
 } from "./js/dialogs.js";
-import { applyTheme } from "./js/theme.js";
+import { applyTheme, applyCodeFont } from "./js/theme.js";
 import { captureSession, sessionDelta } from "./js/session.js";
 import { openCollectionRunner } from "./js/runner.js";
 import { openSocket } from "./js/socket.js";
@@ -188,6 +188,7 @@ async function boot() {
       if (state.ui.expanded[collection.id] === undefined) state.ui.expanded[collection.id] = true;
     }
     applyTheme(state.settings.theme || "system");
+    applyCodeFont(state.settings.codeFont);
     await restoreSession();
     mount();
     state.ready = true;
@@ -367,7 +368,7 @@ function renderTitlebar() {
       { label: "gRPC", icon: "code", action: openGRPC },
     ]);
   });
-  const themeButton = iconButton(theme === "dark" ? "moon" : theme === "light" ? "sun" : "monitor", "切换主题（" + (theme === "dark" ? "深色" : theme === "light" ? "浅色" : "跟随系统") + "）", cycleTheme);
+  const themeButton = iconButton(theme === "dark" ? "moon" : theme === "light" ? "sun" : "contrast", "切换主题（" + (theme === "dark" ? "深色" : theme === "light" ? "浅色" : "跟随系统") + "）", cycleTheme);
   const settingsButton = iconButton("settings", "设置（⌘/Ctrl+,）", () => openSettings(actions));
   const helpButton = iconButton("info", "帮助与快捷键", () => openHelp());
   const right = el("div", { class: "titlebar-actions" }, envButton, importButton, protocols, themeButton, settingsButton, helpButton);
@@ -405,7 +406,7 @@ function openEnvironmentMenu(anchor) {
   }
   items.push({ separator: true });
   items.push({ label: "管理环境…", icon: "settings", action: () => { state.ui.section = "environments"; renderSidebarView(); saveSession(); } });
-  items.push({ label: "编辑全局变量…", icon: "key", action: () => openGlobals(actions) });
+  items.push({ label: "编辑全局变量…", icon: "variables", action: () => openGlobals(actions) });
   openMenu(rect.right - 220, rect.bottom + 4, items);
 }
 

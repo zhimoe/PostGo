@@ -4,7 +4,7 @@ import {
   el, clear, icon, iconButton, button, field, input, textarea, select, modal,
   toast, confirmDialog, methodClass, copyText,
 } from "./dom.js";
-import { applyTheme } from "./theme.js";
+import { applyTheme, applyCodeFont, MONO_FALLBACK } from "./theme.js";
 
 export function openSettings(actions) {
   const settings = { ...state.settings };
@@ -18,6 +18,7 @@ export function openSettings(actions) {
     { value: "light", label: "浅色" },
     { value: "dark", label: "深色" },
   ], settings.theme || "system", () => {});
+  const codeFont = input(settings.codeFont || "", { placeholder: "例如 Fira Code、JetBrains Mono" });
   const dataDirInput = input(state.dataDir || "", { readonly: "readonly" });
 
   const body = el("div", { class: "settings" },
@@ -26,26 +27,29 @@ export function openSettings(actions) {
       field("主题", theme, "也可以从标题栏快速切换"),
       field("历史记录上限", maxHistory, "保留最近多少条请求记录"),
     ),
+    el("div", { class: "form-grid" },
+      field("代码字体", codeFont, `留空使用默认：${MONO_FALLBACK}。填写本机已安装的字体名，缺失时自动回退。`),
+    ),
     el("h3", { class: "settings-heading" }, "网络"),
     el("div", { class: "form-grid two" },
       field("默认超时（秒）", timeout),
       field("HTTP 代理", proxy, "留空使用系统代理，例如 http://127.0.0.1:7890"),
       field("跟随重定向", el("label", { class: "checkbox-row" }, follow, el("span", {}, "默认跟随 3xx 重定向")), "也可以在单个请求中覆盖"),
       field("校验 TLS 证书", el("label", { class: "checkbox-row" }, verify, el("span", {}, "关闭后允许自签名证书")), "仅在你信任目标服务时关闭"),
-      field("自定义 TLS", button("管理证书…", openTLSProfiles, { variant: "ghost" }), "按 HTTPS 源配置自定义 CA 和客户端证书"),
+      field("自定义 TLS", button("管理证书…", openTLSProfiles), "按 HTTPS 源配置自定义 CA 和客户端证书"),
     ),
     el("h3", { class: "settings-heading" }, "数据"),
     el("div", { class: "form-grid" },
       field("数据目录", el("div", { class: "inline-field" }, dataDirInput,
         button("打开", async () => {
           try { await call("OpenDataDir"); } catch (err) { toast(err.message, "error"); }
-        }, { variant: "ghost" })),
+        })),
         "集合、环境、历史都保存在本机，不经过任何服务器"),
       field("工作区备份", el("div", { class: "inline-field" },
-        button("导出加密备份…", () => openWorkspaceBackup(actions, false), { variant: "ghost" }),
-        button("从备份恢复…", () => openWorkspaceBackup(actions, true), { variant: "ghost" })),
+        button("导出加密备份…", () => openWorkspaceBackup(actions, false)),
+        button("从备份恢复…", () => openWorkspaceBackup(actions, true))),
         "备份包含集合、环境、历史、Cookie 和标签页草稿。请保管备份密码。"),
-      field("Cookie", button("管理 Cookie…", openCookieManager, { variant: "ghost" })),
+      field("Cookie", button("管理 Cookie…", openCookieManager)),
     ),
     el("p", { class: "muted small" }, `PostGo ${state.version || ""} · 本地优先的 API 调试客户端`),
   );
@@ -69,11 +73,13 @@ export function openSettings(actions) {
             followRedirects: follow.checked,
             verifyTLS: verify.checked,
             theme: theme.value,
+            codeFont: codeFont.value.trim(),
           };
           try {
             await call("SaveSettings", next);
             state.settings = next;
             applyTheme(next.theme);
+            applyCodeFont(next.codeFont);
             actions.refreshTitlebar?.();
             toast("设置已保存", "success");
             close();

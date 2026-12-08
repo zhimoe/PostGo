@@ -125,6 +125,7 @@ type Settings struct {
 	VerifyTLS       bool         `json:"verifyTLS"`
 	ProxyURL        string       `json:"proxyUrl,omitempty"`
 	Theme           string       `json:"theme"` // system, light, dark
+	CodeFont        string       `json:"codeFont,omitempty"`
 	MaxHistory      int          `json:"maxHistory"`
 	TLSProfiles     []TLSProfile `json:"tlsProfiles,omitempty"`
 }
